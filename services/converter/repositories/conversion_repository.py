@@ -700,6 +700,17 @@ class ConversionRepository:
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             )
             self._artifact(run_id, "xlsx", key, stored.sha256, stored.size_bytes, settings.retention_xlsx_days)
+            # P6-A1/D1: the workbook is also a first-class export so
+            # ``available_formats`` and ``/exports`` list it, without
+            # duplicating the bytes in storage.
+            self.register_workbook_export(
+                run_id,
+                key,
+                stored.sha256,
+                stored.size_bytes,
+                filename_base=ir.file_name,
+                publication_status=result.publication_status,
+            )
 
         if result.text_plan is not None:
             # Persisted so a later TXT export with different options (newline,
@@ -859,6 +870,86 @@ class ConversionRepository:
                 )
             )
             session.commit()
+
+    def register_workbook_export(
+        self,
+        run_id: str,
+        storage_key: str,
+        sha256: str,
+        size_bytes: int,
+        *,
+        filename_base: str | None = None,
+        publication_status: str = "approved",
+    ) -> str:
+        """Register the pipeline workbook as a first-class export (P6-A1/D1).
+
+        The export row points at the same storage key and hash as the
+        ``artifacts`` row of kind ``xlsx`` — bytes are never duplicated.
+        Re-persisting a run updates the existing row instead of adding one.
+        """
+        stem = (filename_base or "").rsplit(".", 1)[0].strip()
+        if not stem:
+            stem = "conversao"
+        filename = f"{stem[:240]}.xlsx"
+        mime_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        with self._session() as session:
+            existing = session.execute(
+                select(ExportArtifactRow).where(
+                    ExportArtifactRow.run_id == run_id,
+                    ExportArtifactRow.format == "xlsx",
+                )
+            ).scalar_one_or_none()
+            if existing is not None:
+                existing.filename = filename
+                existing.storage_key = storage_key
+                existing.sha256 = sha256
+                existing.size_bytes = size_bytes
+                existing.publication_status = publication_status
+                session.commit()
+                return existing.export_id
+            export_id = new_id("exp")
+            session.add(
+                ExportArtifactRow(
+                    run_id=run_id,
+                    export_id=export_id,
+                    format="xlsx",
+                    filename=filename,
+                    mime_type=mime_type,
+                    storage_key=storage_key,
+                    sha256=sha256,
+                    size_bytes=size_bytes,
+                    options_json={},
+                    warnings_json=[],
+                    manifest_json={},
+                    publication_status=publication_status,
+                )
+            )
+            session.commit()
+            return export_id
+
+    def latest_export(self, run_id: str, fmt: str) -> dict[str, Any] | None:
+        """Newest export row of ``fmt`` for the run, or None (P6-A1)."""
+        with self._session() as session:
+            row = session.execute(
+                select(ExportArtifactRow)
+                .where(ExportArtifactRow.run_id == run_id, ExportArtifactRow.format == fmt)
+                .order_by(ExportArtifactRow.id.desc())
+            ).scalars().first()
+            if row is None:
+                return None
+            return {
+                "export_id": row.export_id,
+                "format": row.format,
+                "filename": row.filename,
+                "mime_type": row.mime_type,
+                "storage_key": row.storage_key,
+                "sha256": row.sha256,
+                "size_bytes": row.size_bytes,
+                "warnings": row.warnings_json,
+                "options": row.options_json,
+                "manifest": row.manifest_json,
+                "publication_status": row.publication_status,
+            }
 
     def _clear_run(self, session, run_id: str) -> None:
         for model in (

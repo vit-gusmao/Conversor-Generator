@@ -910,12 +910,19 @@ class ConversionService:
         self, run_id: str, fmt: str, options: dict[str, Any] | None = None
     ) -> dict[str, Any]:
         fmt = (fmt or "").lower()
+        if fmt == "xlsx":
+            # P6-A1/D1: the workbook already exists as a first-class export;
+            # regenerate nothing, just resolve it.
+            existing = self.repo.latest_export(run_id, "xlsx")
+            if existing is None:
+                raise ApiError(409, "NOT_READY", "O arquivo XLSX ainda não está disponível.")
+            return existing
         if fmt not in {"txt", "csv"}:
             raise ApiError(
                 400,
                 "UNSUPPORTED_FORMAT",
-                "Formato de exportação deve ser 'txt' ou 'csv'.",
-                details={"available": ["txt", "csv"]},
+                "Formato de exportação deve ser 'txt', 'csv' ou 'xlsx'.",
+                details={"available": ["txt", "csv", "xlsx"]},
             )
         raw = dict(options or {})
         export_options = ExportOptions(

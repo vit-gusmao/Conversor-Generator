@@ -28,7 +28,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 #: The revision every current model set corresponds to (`alembic heads`).
-HEAD_REVISION = "d5e0a7c31b92"
+HEAD_REVISION = "c7e1a3f95d02"
 #: Every revision this build understands, oldest first. A test keeps this equal
 #: to the revisions in `migrations/versions`.
 KNOWN_REVISIONS: tuple[str, ...] = (
@@ -39,6 +39,7 @@ KNOWN_REVISIONS: tuple[str, ...] = (
     "f2a8c61b9e73",
     "b7c4d2e91f38",
     "d5e0a7c31b92",
+    "c7e1a3f95d02",
 )
 BACKUP_KEEP = 5
 LOCK_NAME = ".migrate.lock"
