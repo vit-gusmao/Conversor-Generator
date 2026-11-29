@@ -1,6 +1,6 @@
 """Shared OCR primitives (contracts used by every engine adapter).
 
-Extracted from `engines.py` so that engine modules (e.g. `glmocr.py`) can
+Extracted from `engines.py` so that engine modules (e.g. `minicpm.py`) can
 subclass the contract without circular imports.
 """
 

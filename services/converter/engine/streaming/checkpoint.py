@@ -28,7 +28,7 @@ from models.document import (
     Token,
 )
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2  # P1-T9: the hybrid pipeline changes the extracted payload
 
 
 # --------------------------------------------------------------------------- #

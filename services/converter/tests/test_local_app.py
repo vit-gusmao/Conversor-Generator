@@ -60,6 +60,7 @@ def test_readiness_does_not_leak_hosts(api_client) -> None:
         "status",
         "accepting_uploads",
         "ocr_available",
+        "layout_model",
         "queue_pending",
     }
     assert isinstance(payload["accepting_uploads"], bool)

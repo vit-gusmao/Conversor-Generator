@@ -45,6 +45,17 @@ class FakeMiniCpmClient:
         #: optional fixed transcript for prompt-driven tests
         self.transcript: list[tuple[str, str]] = []
 
+    # Same surface as the real client (P6-D4): the pipeline calls these.
+    def lines_of(self, result) -> list[str]:
+        return [line.strip() for line in result.text.splitlines() if line.strip()]
+
+    def table_of(self, result):
+        from engine.ocr.vlm_parsers import looks_like_markdown_table, normalize_table, parse_markdown_table
+
+        if looks_like_markdown_table(result.raw):
+            return normalize_table(parse_markdown_table(result.raw))
+        return None
+
     def recognize(self, png: bytes, kind: str = "text") -> FakeVlmResult:
         digest = hashlib.sha256(png).hexdigest()[:8]
         if kind == "table":

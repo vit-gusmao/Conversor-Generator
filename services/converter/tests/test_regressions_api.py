@@ -685,6 +685,12 @@ def test_sse_routes_do_not_hold_a_request_session_for_the_stream():
 
 def test_conversion_events_honor_the_device_cookie(api_client, pdf_paths):
     device = "dev_sse_cookie"
+    # The client is session-scoped: an earlier auth test may have left its
+    # anonymous device cookie in the jar. This flow proves COOKIE-ONLY
+    # identity, so start from a clean jar (a browser never sends two values
+    # for one cookie; SimpleCookie keeps the last, which would pick the stale
+    # jar entry over this test's explicit cookie).
+    api_client.cookies.clear()
     payload = pdf_paths["mixed_report"].read_bytes()
     created = api_client.post(
         "/api/v1/conversions",

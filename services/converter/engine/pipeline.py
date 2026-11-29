@@ -61,6 +61,7 @@ from engine.layout.regions import (
 )
 from engine.normalization.normalizer import LocaleProfile, detect_locale
 from engine.ocr.ocr_runner import OcrRunner, deduplicate_ocr
+from version import HYBRID_PIPELINE_VERSION
 from engine.reconciliation.merger import reconcile
 from engine.streaming.source import DocumentSource, sha256_file
 from engine.structure.resolver import build_workbook
@@ -181,12 +182,80 @@ class _PageContext:
 
 def extraction_fingerprint(options: PipelineOptions) -> dict:
     """Options that change extraction output and therefore invalidate pages."""
-    return {
+    fingerprint: dict = {
         "ocr_enabled": options.ocr_enabled,
         "dpi": options.dpi,
         "include_table_text": options.include_table_text,
-        "schema": "extract-v1",
+        "schema": "extract-v2",
     }
+    if options.ocr_enabled:
+        # D15: the OCR model (name+digest), the layout manifest and every
+        # zoom/fusion parameter invalidate page checkpoints.
+        fingerprint["hybrid_pipeline_version"] = HYBRID_PIPELINE_VERSION
+        fingerprint["ocr_model"] = settings.ocr_vlm_model
+        fingerprint["layout_manifest"] = _layout_manifest_sha()
+        for name in (
+            "hybrid_target_xheight_px",
+            "hybrid_min_dpi",
+            "hybrid_max_dpi",
+            "hybrid_max_crop_side",
+            "hybrid_max_crop_pixels",
+            "hybrid_tile_overlap",
+            "hybrid_agree_ratio",
+            "hybrid_mixed_ratio",
+        ):
+            fingerprint[name] = getattr(settings, name)
+    return fingerprint
+
+
+def _layout_manifest_sha() -> str:
+    try:
+        import hashlib
+
+        manifest = settings.layout_model_dir_resolved / "MANIFEST.json"
+        if manifest.exists():
+            return hashlib.sha256(manifest.read_bytes()).hexdigest()[:16]
+    except Exception:  # noqa: BLE001
+        pass
+    return "missing"
+
+
+def _hybrid_preflight() -> None:
+    """Strict-mode preflight (P1-T9/D2): nothing degrades silently.
+
+    `OLLAMA_FAKE=1` (P6-D4) satisfies every requirement with the deterministic
+    fakes, so tests and e2e run the whole hybrid path without Ollama.
+    """
+    if settings.ollama_fake:
+        return
+    if not settings.hybrid_strict:
+        return
+    try:
+        import pymupdf  # noqa: F401
+    except Exception as exc:  # noqa: BLE001
+        raise ConversionError(
+            "OCR_SERVICE_UNAVAILABLE",
+            f"PyMuPDF não está disponível neste runtime: {exc}. "
+            "Instale as dependências do motor (services/converter).",
+        ) from exc
+    from models.layout_manifest import verify
+
+    status = verify(settings.layout_model_dir_resolved)
+    if not status.ok:
+        raise ConversionError(
+            "LAYOUT_MODEL_MISSING",
+            f"Modelo de layout ausente ({status.missing or status.reason}). Execute "
+            "`pdf2x models install-layout --from-dir PASTA`.",
+        )
+    from engine.ocr.minicpm import MiniCpmOcrClient
+
+    client = MiniCpmOcrClient()
+    if not client.model_present():
+        raise ConversionError(
+            "OCR_MODEL_MISSING",
+            f"Modelo de OCR ausente ({settings.ocr_vlm_model}). Execute "
+            f"`ollama pull {settings.ocr_vlm_model}`.",
+        )
 
 
 def cached_pages_enabled() -> bool:
@@ -224,6 +293,7 @@ class ConversionPipeline:
         self.sink = sink
         self.options = options or PipelineOptions()
         self.cancel_check = cancel_check
+        self._stage_fractions: dict[str, float] = {}
         # The document is never held in memory: the digest is computed by
         # streaming and every parser opens the file by path.
         #: Only a redelivered unit may adopt checkpoints. A fresh execution
@@ -508,6 +578,37 @@ class ConversionPipeline:
         except Exception as exc:  # noqa: BLE001
             raise ConversionError("PDF_UNREADABLE", f"Não foi possível abrir o PDF: {exc}") from exc
 
+        # P1-T9: the mandatory hybrid pipeline. Preflight fails the run
+        # explicitly when a requirement is missing; `ocr_enabled=False` exists
+        # only for internal tests (plano 01/D2).
+        hybrid_doc = None
+        hybrid = None
+        if self.options.ocr_enabled:
+            _hybrid_preflight()
+            from engine.hybrid.page_processor import HybridPageProcessor
+            from engine.hybrid.render import open_document
+            from engine.hybrid.vlm_cache import VlmCache
+            from llm.coordinator import get_coordinator
+            from llm.fakes import make_vlm_client
+
+            try:
+                hybrid_doc = open_document(work_path)
+            except Exception as exc:  # noqa: BLE001
+                raise ConversionError(
+                    "OCR_SERVICE_UNAVAILABLE",
+                    f"Não foi possível abrir o PDF para renderização: {exc}",
+                ) from exc
+            cache = VlmCache(settings.data_dir / "cache" / "vlm", max_mb=settings.hybrid_cache_max_mb)
+            layout_detector = self._build_layout_detector()
+            hybrid = HybridPageProcessor(
+                layout=layout_detector,
+                vlm=make_vlm_client(),
+                coordinator=get_coordinator(),
+                cache=cache,
+            )
+            self._hybrid_layout = layout_detector
+
+        self._plumber_pdf = pdf
         with pdf:
             pages = pdf.pages
             total = len(pages)
@@ -578,7 +679,14 @@ class ConversionPipeline:
                 try:
                     ratio = invisible_ratios[index] if index < len(invisible_ratios) else None
                     context = self._process_page(
-                        index, page_number, pages[index], ocr, ir, invisible_ratio=ratio
+                        index,
+                        page_number,
+                        pages[index],
+                        ocr,
+                        ir,
+                        invisible_ratio=ratio,
+                        hybrid_doc=hybrid_doc,
+                        hybrid=hybrid,
                     )
                 except Exception as exc:  # noqa: BLE001
                     page = PageResult(
@@ -642,6 +750,13 @@ class ConversionPipeline:
                 payload={"pages": reused, "total": total},
             )
         self.recorder.stage_end("extract", pages=len(ir.pages))
+        # P1-T9: the PyMuPDF document lives for the whole extraction stage.
+        if hybrid_doc is not None:
+            try:
+                hybrid_doc.close()
+            except Exception:  # noqa: BLE001
+                pass
+            self._plumber_pdf = None
         return contexts
 
     def _work_copy(self, inspection: PDFInspection) -> Path:
@@ -707,6 +822,29 @@ class ConversionPipeline:
                 context={"path": str(path), "error": str(exc)},
             )
 
+    def _build_layout_detector(self):
+        """Layout detector for the hybrid path (P1-T9)."""
+        from engine.hybrid.layout_detector import FakeLayoutDetector, LayoutDetectorFactory
+        from engine.hybrid.types import LayoutRegion
+
+        if settings.ollama_fake or settings.layout_backend == "fake":
+            detector = FakeLayoutDetector()
+            detector.register(
+                "*",
+                [
+                    LayoutRegion(
+                        region_id="fake_full_page",
+                        label_raw="text",
+                        category="text",
+                        score=1.0,
+                        bbox_pt=(0.0, 0.0, 10_000.0, 10_000.0),
+                        reading_index=0,
+                    )
+                ],
+            )
+            return detector
+        return LayoutDetectorFactory(settings).build()
+
     def _process_page(
         self,
         index: int,
@@ -716,6 +854,8 @@ class ConversionPipeline:
         ir: DocumentIR,
         *,
         invisible_ratio: float | None = None,
+        hybrid_doc=None,
+        hybrid=None,
     ) -> _PageContext:
         native = extract_native(page, page_number, invisible_ratio=invisible_ratio)
         classification = classify_page(native)
@@ -733,6 +873,52 @@ class ConversionPipeline:
         rotated = list(native.rotated_tokens)
         text_source = "native"
         ocr_recovered = False
+
+        if self.options.ocr_enabled and hybrid is not None and hybrid_doc is not None:
+            # Mandatory hybrid path (plano 01): the coordinator holds the OCR
+            # model for the whole page and releases it at the page boundary.
+            from llm.coordinator import get_coordinator
+
+            hybrid._recorder = self.recorder
+            try:
+                with get_coordinator().use(settings.ocr_vlm_model, kind="ocr"):
+                    hybrid_result = hybrid.process(
+                        hybrid_doc,
+                        self._plumber_pdf,
+                        index,
+                        cancel_check=self.cancel_check,
+                        progress=lambda message: self._progress(
+                            "extract",
+                            None,
+                            f"ocr_region:{message}",
+                        ),
+                        run_id=self.run_id,
+                    )
+            except ConversionError:
+                raise
+            except Exception as exc:
+                raise ConversionError(
+                    "OCR_REGION_FAILED",
+                    f"Falha no OCR híbrido da página {page_number}: {exc}",
+                ) from exc
+
+            tokens, text_source, ocr_chars = self._tokens_from_hybrid(hybrid_result, page_number, ir)
+            page_result.ocr_chars = ocr_chars
+            ir.ocr_regions += ocr_chars
+            if native.text_is_invisible:
+                page_result.text_source = text_source
+            page_result.metrics = native.to_metrics()
+            page_result.metrics["hybrid_coverage_ratio"] = hybrid_result.coverage_ratio
+            page_result.metrics["hybrid_stage_timings"] = hybrid_result.timings
+            page_result.metrics["hybrid_regions"] = len(hybrid_result.regions)
+            page_result.metrics["hybrid_decisions"] = {
+                code: sum(1 for r in hybrid_result.regions if r.decision_code == code)
+                for code in {r.decision_code for r in hybrid_result.regions}
+            }
+            self._pending_hybrid_tables = [
+                region.table for region in hybrid_result.regions if region.table is not None
+            ]
+            return self._finalize_page(page_result, native, tokens, text_source, plumber_page=page)
 
         if needs_ocr(native) and self.options.ocr_enabled:
             reason = (
@@ -820,6 +1006,86 @@ class ConversionPipeline:
                 context=context,
             )
 
+        return self._finalize_page(page_result, native, tokens, text_source, rotated=rotated, plumber_page=page)
+
+    def _tokens_from_hybrid(self, hybrid_result, page_number: int, ir: DocumentIR):
+        """Convert the hybrid page result into pipeline tokens (P1-T9)."""
+        from models.document import ORIGIN_NATIVE, ORIGIN_OCR, Token
+
+        tokens: list[Token] = []
+        ocr_chars = 0
+        native_chars = 0
+        sources: set[str] = set()
+        for region in hybrid_result.regions:
+            sources.add(region.text_source)
+            for token in region.tokens:
+                bbox_values = token.get("bbox") or [0, 0, 0, 0]
+                x0, y0, x1, y1 = (float(v) for v in bbox_values)
+                if x1 <= x0 or y1 <= y0:
+                    x1, y1 = x0 + 1, y0 + 1
+                text = str(token.get("text") or "")
+                if not text.strip():
+                    continue
+                origin = token.get("origin") or ORIGIN_NATIVE
+                tokens.append(
+                    Token(
+                        element_id=token.get("element_id") or f"tok_{uuid.uuid4().hex[:10]}",
+                        text=text,
+                        bbox=BBox(x0=x0, y0=y0, x1=x1, y1=y1),
+                        page_number=page_number,
+                        origin=origin,
+                        font=None,
+                        size=None,
+                        direction="ltr",
+                        confidence=token.get("confidence"),
+                        index=len(tokens),
+                        engine=token.get("engine") or "hybrid:minicpm-ocr",
+                    )
+                )
+                if origin == ORIGIN_OCR:
+                    ocr_chars += len(text)
+                else:
+                    native_chars += len(text)
+        ir.ocr_regions += sum(1 for region in hybrid_result.regions if region.text_source == "ocr")
+        text_source = "mixed" if {"native", "ocr"} <= sources else (sources.pop() if sources else "none")
+        return tokens, text_source, ocr_chars
+
+    def _merge_hybrid_tables(self, tables: list, page_number: int) -> list:
+        """The VLM table candidate (plano 01/§4.7) competes by cell count."""
+        pending = getattr(self, "_pending_hybrid_tables", None)
+        self._pending_hybrid_tables = []
+        if not pending:
+            return tables
+        from models.document import TableStructure
+
+        for grid in pending:
+            rows = [[cell.text for cell in row] for row in grid.rows]
+            headers = rows[0] if rows else []
+            candidate = TableStructure(
+                table_id=f"vlm_{page_number}_{uuid.uuid4().hex[:6]}",
+                page_number=page_number,
+                bbox=BBox.empty(),
+                strategy="vlm_table",
+                rows=rows,
+                headers=headers,
+                confidence=0.9,
+            )
+            tables.append(candidate)
+        return tables
+
+    def _finalize_page(
+        self,
+        page_result: PageResult,
+        native,
+        tokens: list,
+        text_source: str,
+        *,
+        rotated=None,
+        plumber_page=None,
+    ) -> _PageContext:
+        rotated = rotated or []
+        page_number = page_result.page_number
+        classification = page_result.classification
         tokens.sort(key=lambda t: (round(t.bbox.y_center, 1), t.bbox.x0))
         tokens.extend(rotated)
         if not tokens:
@@ -859,7 +1125,7 @@ class ConversionPipeline:
         page_result.blocks = blocks
 
         tables = detect_tables(
-            page,
+            plumber_page,
             page_number,
             # Rotated words are a separate text layer on the page (a vertical
             # stamp, a rotated title).  Feeding them to the table detector made
@@ -871,7 +1137,7 @@ class ConversionPipeline:
             page_width=native.width,
             recorder=self.recorder,
         )
-        page_result.tables = tables
+        page_result.tables = self._merge_hybrid_tables(tables, page_number)
 
         self.recorder.emit(
             EVT_NATIVE_TEXT_EXTRACTED,
@@ -1270,9 +1536,14 @@ class ConversionPipeline:
     # ------------------------------------------------------------------ #
     _last_xlsx: ExcelResult | None = None
 
-    def _progress(self, stage: str, fraction: float, message: str) -> None:
+    def _progress(self, stage: str, fraction: float | None, message: str) -> None:
         low, high = _STAGE_BOUNDS[stage]
-        progress = round(low + (high - low) * max(0.0, min(1.0, fraction)), 4)
+        if fraction is None:
+            # Region-level messages keep the last known fraction (P1-T9).
+            fraction = self._stage_fractions.get(stage, low)
+        fraction = max(0.0, min(1.0, float(fraction)))
+        progress = round(low + (high - low) * fraction, 4)
+        self._stage_fractions[stage] = fraction
         if self.sink:
             self.sink.update(
                 status=_STATUS_FOR_STAGE[stage],
@@ -1427,7 +1698,7 @@ def _engine_usage(ir: DocumentIR) -> dict[str, EngineUsage]:
         bump("field-resolver-v1", "semantic", regions=field_count, pages=len(ir.pages))
     if ir.ocr_regions:
         # Record the recognizer that actually produced the tokens (e.g.
-        # "glm-ocr"), not a generic kind label: the audit must say which engine
+        # engine NAME (e.g. "minicpm-ocr"), not a generic kind label: the audit
         # ran, with which model, per the forensic requirements.
         ocr_engines = sorted(
             {

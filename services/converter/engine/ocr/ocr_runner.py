@@ -92,7 +92,7 @@ class OcrRunner:
                 page=page_number,
                 context={
                     "install": (
-                        "ollama pull glm-ocr:latest (recomendado, GPU), "
+                        "ollama pull openbmb/minicpm-ocr1.0:f16 (recomendado, GPU), "
                         "pip install rapidocr-onnxruntime, ou tesseract + pytesseract"
                     )
                 },
@@ -157,7 +157,7 @@ class OcrRunner:
                 page=page_number,
                 context={
                     "install": (
-                        "ollama pull glm-ocr:latest (recomendado, GPU), "
+                        "ollama pull openbmb/minicpm-ocr1.0:f16 (recomendado, GPU), "
                         "pip install rapidocr-onnxruntime, ou tesseract + pytesseract"
                     )
                 },
