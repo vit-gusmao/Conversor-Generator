@@ -694,10 +694,20 @@ def readiness() -> dict[str, Any]:
     except Exception:  # noqa: BLE001
         ocr_available = False
 
+    # P1-T4/D7: o estado do modelo de layout entra na prontidão.
+    layout_model = "missing"
+    try:
+        from models.layout_manifest import verify
+
+        layout_model = "ok" if verify(settings.layout_model_dir_resolved).ok else "missing"
+    except Exception:  # noqa: BLE001
+        layout_model = "missing"
+
     return {
         "status": "ok" if accepting else "degraded",
         "accepting_uploads": accepting,
         "ocr_available": ocr_available,
+        "layout_model": layout_model,
         "queue_pending": pending,
     }
 
