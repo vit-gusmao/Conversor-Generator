@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { Conversion, ResultOverview, SheetPage } from '@pdf2x/contracts';
@@ -189,8 +189,11 @@ describe('ResultPage', () => {
 
   it('offers the workbook download when the artefact is published', async () => {
     renderPage();
-    expect(await screen.findByRole('button', { name: /baixar excel/i })).toBeInTheDocument();
-    expect(await screen.findByRole('button', { name: /^texto$/i })).toBeInTheDocument();
+    // P6-A2/D2: single "Baixar" bar; the formats live inside its menu.
+    fireEvent.keyDown(await screen.findByRole('button', { name: /baixar/i }), { key: 'Enter' });
+    expect(await screen.findByRole('menuitem', { name: /excel completo/i })).toBeEnabled();
+    expect(screen.getByRole('menuitem', { name: /texto/i })).toBeEnabled();
+    expect(screen.getByRole('menuitem', { name: /tabelas/i })).toBeEnabled();
   });
 
   it('does not offer Excel for a text-only result', async () => {
@@ -207,8 +210,10 @@ describe('ResultPage', () => {
 
     renderPage();
 
-    expect(await screen.findByRole('button', { name: /baixar texto/i })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /baixar excel/i })).not.toBeInTheDocument();
+    // P6-A2/D2: the workbook entry is disabled with a reason inside the menu.
+    fireEvent.keyDown(await screen.findByRole('button', { name: /baixar/i }), { key: 'Enter' });
+    const excel = await screen.findByRole('menuitem', { name: /excel completo/i });
+    expect(excel).toHaveAttribute('data-disabled');
     expect(
       screen.getByText(/este documento foi entregue apenas como texto/i),
     ).toBeInTheDocument();

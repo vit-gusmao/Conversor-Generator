@@ -1,5 +1,16 @@
+import { useState } from 'react';
 import type { ResultOverview } from '@pdf2x/contracts';
-import { Download, FileSpreadsheet, FileText, Loader2, MoreHorizontal, ShieldCheck, Table2 } from 'lucide-react';
+import {
+  ChevronDown,
+  Download,
+  FileSpreadsheet,
+  FileText,
+  Loader2,
+  RefreshCw,
+  ShieldCheck,
+  SlidersHorizontal,
+  Table2,
+} from 'lucide-react';
 import { Link } from 'react-router-dom';
 
 import { Button } from '@/components/ui/button';
@@ -7,16 +18,21 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { useDownloadExcel, useDownloadExport, useExports } from '@/hooks/use-conversions';
+import {
+  useCreateExport,
+  useDownloadExcel,
+  useDownloadExport,
+  useExports,
+} from '@/hooks/use-conversions';
 import { useEnsureSession } from '@/hooks/use-session';
 import { explainError } from '@/lib/errors';
 import { basename } from '@/lib/format';
 import { downloadBlob } from '@/lib/download';
 import { toast } from '@/stores/ui';
+import { ExportOptionsDialog } from '@/components/export-options-dialog';
 
 export interface ResultActionsProps {
   conversionId: string;
@@ -25,23 +41,30 @@ export interface ResultActionsProps {
 }
 
 const FORMAT_LABEL: Record<string, string> = {
-  xlsx: 'Excel (.xlsx)',
+  xlsx: 'Excel completo (.xlsx)',
   txt: 'Texto (.txt)',
-  csv: 'CSV',
-  zip: 'CSV (pacote .zip)',
+  csv: 'Tabelas (.csv)',
+  zip: 'Tabelas (.zip)',
+  fields_xlsx: 'Planilha de campos (.xlsx)',
+  fields_csv: 'Campos (.csv)',
 };
 
 /**
- * Derives the visible actions from the artefacts that actually exist.
+ * The single download bar (P6-A2/D2). Every artifact the backend produced is
+ * offered here; a missing format shows the reason, disabled — or "gerar
+ * agora" when the backend can build it on demand (TXT/CSV, never re-running
+ * OCR).
  *
- * An image conversion has no workbook: offering "Baixar Excel" there would be
- * a dead button. XLSX is primary when published, TXT is primary otherwise.
+ * Fase A: Excel completo, Texto e Tabelas. The field formats
+ * (`fields_xlsx`/`fields_csv`) join the menu in P2-T7.
  */
 export function ResultActions({ conversionId, overview, filename }: ResultActionsProps) {
   useEnsureSession();
   const exportsQuery = useExports(conversionId);
   const downloadExcel = useDownloadExcel();
   const downloadExport = useDownloadExport(conversionId);
+  const createExport = useCreateExport(conversionId);
+  const [optionsOpen, setOptionsOpen] = useState(false);
 
   const approved = (exportsQuery.data?.items ?? []).filter(
     (artifact) => artifact.publication_status === 'approved',
@@ -51,12 +74,11 @@ export function ResultActions({ conversionId, overview, filename }: ResultAction
   const hasExcel = overview.available_formats.includes('xlsx') || byFormat.has('xlsx');
   const txtArtifact = byFormat.get('txt');
   const csvArtifact = byFormat.get('csv') ?? byFormat.get('zip');
-  const others = approved.filter(
-    (artifact) => !['xlsx', 'txt', 'csv', 'zip'].includes(artifact.format),
-  );
+  const hasTables = (overview.counts?.tables ?? 0) > 0;
 
   const base = basename(filename).replace(/\.[^.]+$/, '');
   const downloadsDisabled = overview.publication_status === 'quarantined';
+  const loading = exportsQuery.isPending;
 
   function saveExcel() {
     downloadExcel.mutate(conversionId, {
@@ -78,6 +100,25 @@ export function ResultActions({ conversionId, overview, filename }: ResultAction
     });
   }
 
+  function generate(format: 'txt' | 'csv', options: Record<string, unknown> = {}) {
+    createExport.mutate(
+      { format, options },
+      {
+        onSuccess: (artifact) => {
+          toast({
+            title: `Exportação ${format.toUpperCase()} criada`,
+            description: 'O artefato usa o texto já extraído, sem novo OCR.',
+            variant: 'success',
+          });
+          if (artifact?.download_url) {
+            void exportsQuery.refetch();
+          }
+        },
+        onError: (cause) => toast({ title: 'Falha ao exportar', description: explainError(cause), variant: 'error' }),
+      },
+    );
+  }
+
   if (downloadsDisabled) {
     return (
       <div className="flex flex-wrap items-center gap-2">
@@ -95,81 +136,94 @@ export function ResultActions({ conversionId, overview, filename }: ResultAction
     );
   }
 
+  if (exportsQuery.isError) {
+    return (
+      <div className="flex flex-wrap items-center gap-3" role="alert">
+        <span className="text-sm text-danger">
+          Não foi possível carregar os arquivos desta conversão. {explainError(exportsQuery.error)}
+        </span>
+        <Button variant="outline" onClick={() => void exportsQuery.refetch()}>
+          <RefreshCw aria-hidden="true" />
+          Tentar de novo
+        </Button>
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-wrap items-center gap-2">
-      {hasExcel ? (
-        <Button onClick={saveExcel} disabled={downloadExcel.isPending}>
-          {downloadExcel.isPending ? (
-            <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
-          ) : (
-            <FileSpreadsheet aria-hidden="true" />
-          )}
-          {downloadExcel.isPending ? 'Preparando…' : 'Baixar Excel'}
-        </Button>
-      ) : txtArtifact ? (
-        <Button
-          onClick={() => saveExport(txtArtifact.export_id, `${base}.txt`)}
-          disabled={downloadExport.isPending}
-        >
-          {downloadExport.isPending ? (
-            <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
-          ) : (
-            <FileText aria-hidden="true" />
-          )}
-          Baixar texto
-        </Button>
-      ) : null}
-
-      {hasExcel && txtArtifact ? (
-        <Button
-          variant="secondary"
-          onClick={() => saveExport(txtArtifact.export_id, `${base}.txt`)}
-          disabled={downloadExport.isPending}
-        >
-          <FileText aria-hidden="true" />
-          Texto
-        </Button>
-      ) : null}
-
-      {csvArtifact ? (
-        <Button
-          variant="outline"
-          onClick={() =>
-            saveExport(
-              csvArtifact.export_id,
-              `${base}.${csvArtifact.format === 'zip' ? 'zip' : 'csv'}`,
-            )
-          }
-          disabled={downloadExport.isPending}
-        >
-          <Table2 aria-hidden="true" />
-          {FORMAT_LABEL[csvArtifact.format] ?? 'CSV'}
-        </Button>
-      ) : null}
-
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button variant="ghost" aria-label="Mais ações e downloads">
-            <MoreHorizontal aria-hidden="true" />
-            Mais
+          <Button disabled={loading} aria-label="Baixar resultados">
+            {loading ? (
+              <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
+            ) : (
+              <Download aria-hidden="true" />
+            )}
+            Baixar
+            <ChevronDown aria-hidden="true" />
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-64">
-          <DropdownMenuLabel>Outros formatos</DropdownMenuLabel>
-          {others.length === 0 ? (
-            <DropdownMenuItem disabled>Nenhum artefato adicional</DropdownMenuItem>
+        <DropdownMenuContent align="start" className="w-72">
+          {/* Excel completo: workbook produzido pelo pipeline. Sem "gerar agora"
+              porque ele só existe junto com o run. */}
+          <DropdownMenuItem
+            disabled={!hasExcel || downloadExcel.isPending}
+            onSelect={() => {
+              if (hasExcel) saveExcel();
+            }}
+          >
+            <FileSpreadsheet aria-hidden="true" />
+            <span className="flex-1">{FORMAT_LABEL.xlsx}</span>
+            {!hasExcel && <span className="text-xs text-muted">indisponível</span>}
+          </DropdownMenuItem>
+
+          {txtArtifact ? (
+            <DropdownMenuItem
+              disabled={downloadExport.isPending}
+              onSelect={() => saveExport(txtArtifact.export_id, `${base}.txt`)}
+            >
+              <FileText aria-hidden="true" />
+              <span className="flex-1">{FORMAT_LABEL.txt}</span>
+            </DropdownMenuItem>
           ) : (
-            others.map((artifact) => (
-              <DropdownMenuItem
-                key={artifact.export_id}
-                onSelect={() => saveExport(artifact.export_id, artifact.filename)}
-              >
-                <Download aria-hidden="true" />
-                {FORMAT_LABEL[artifact.format] ?? artifact.format} · {artifact.filename}
-              </DropdownMenuItem>
-            ))
+            <DropdownMenuItem disabled={createExport.isPending} onSelect={() => generate('txt')}>
+              <Download aria-hidden="true" />
+              <span className="flex-1">Texto (.txt) — gerar agora</span>
+            </DropdownMenuItem>
           )}
+
+          {csvArtifact ? (
+            <DropdownMenuItem
+              disabled={downloadExport.isPending}
+              onSelect={() =>
+                saveExport(
+                  csvArtifact.export_id,
+                  `${base}.${csvArtifact.format === 'zip' ? 'zip' : 'csv'}`,
+                )
+              }
+            >
+              <Table2 aria-hidden="true" />
+              <span className="flex-1">{FORMAT_LABEL[csvArtifact.format]}</span>
+            </DropdownMenuItem>
+          ) : hasTables ? (
+            <DropdownMenuItem disabled={createExport.isPending} onSelect={() => generate('csv')}>
+              <Download aria-hidden="true" />
+              <span className="flex-1">Tabelas (.csv) — gerar agora</span>
+            </DropdownMenuItem>
+          ) : (
+            <DropdownMenuItem disabled>
+              <Table2 aria-hidden="true" />
+              <span className="flex-1">{FORMAT_LABEL.csv}</span>
+              <span className="text-xs text-muted">sem tabelas neste documento</span>
+            </DropdownMenuItem>
+          )}
+
           <DropdownMenuSeparator />
+          <DropdownMenuItem onSelect={() => setOptionsOpen(true)}>
+            <SlidersHorizontal aria-hidden="true" />
+            Gerar novamente com opções…
+          </DropdownMenuItem>
           <DropdownMenuItem asChild>
             <Link to={`/conversions/${conversionId}/audit`}>
               <ShieldCheck aria-hidden="true" />
@@ -178,6 +232,15 @@ export function ResultActions({ conversionId, overview, filename }: ResultAction
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+
+      <ExportOptionsDialog
+        open={optionsOpen}
+        onOpenChange={setOptionsOpen}
+        onApply={(format, options) => {
+          setOptionsOpen(false);
+          generate(format, options);
+        }}
+      />
     </div>
   );
 }
