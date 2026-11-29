@@ -266,6 +266,14 @@ def capabilities() -> dict[str, Any]:
     return capabilities_payload()
 
 
+@router.get("/models/activity")
+def models_activity(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    """Observable state of the model coordinator (P1-T6/D14; plano 05 D11)."""
+    from llm.coordinator import get_coordinator
+
+    return get_coordinator().state()
+
+
 @router.get("/conversions/{conversion_id}/exports")
 def conversion_exports(conversion_id: str, user: dict[str, Any] = Depends(current_user)):
     return service.exports(owner_id=user["id"], conversion_id=conversion_id)
