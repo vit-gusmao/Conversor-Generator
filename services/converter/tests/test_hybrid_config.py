@@ -52,3 +52,27 @@ def test_no_glm_keys_remain_in_settings():
         key for key in dumped if "glm" in key.lower()
     )
     assert "converter_ocr_call_timeout_seconds" not in dumped
+
+
+def test_orientation_hint_reaches_all_four_angles():
+    """P1-T11: the hint must distinguish 0/90/180/270 (previously 180/270 were
+    unreachable). PIL `rotate` is counter-clockwise: content stored rotated
+    by R clockwise needs the complementary hint."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    from engine.ocr.preprocess import detect_orientation_hint
+
+    def make(angle_ccw: int) -> Image.Image:
+        image = Image.new("RGB", (600, 300), "white")
+        draw = ImageDraw.Draw(image)
+        try:
+            font = ImageFont.truetype("arial.ttf", 28)
+        except Exception:  # noqa: BLE001
+            font = ImageFont.load_default()
+        draw.text((60, 120), "Nome: Joao da Silva  CPF 123.456.789-00", fill="black", font=font)
+        return image.rotate(angle_ccw, expand=True, fillcolor="white")
+
+    # Stored rotated CCW by X  → hint reports (360 - X) % 360.
+    expected = {0: 0, 90: 270, 180: 180, 270: 90}
+    for angle_ccw, hint in expected.items():
+        assert detect_orientation_hint(make(angle_ccw)) == hint, angle_ccw

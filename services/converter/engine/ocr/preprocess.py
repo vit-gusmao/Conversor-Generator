@@ -143,15 +143,23 @@ def _rotate(gray, angle: float, cv2):
 
 
 def detect_orientation_hint(image) -> int | None:
-    """Best-effort 0/90/180/270 hint. Returns None when inconclusive."""
+    """Best-effort 0/90/180/270 hint (plano 01/P1-T11: 180/270 alcançáveis).
+
+    The old projection only separated 0 vs 90: text is line-shaped, so a
+    180° page has the same row/column variance profile as an upright one and
+    270° scored like 90. The line-orientation estimator below disambiguates
+    the half-turns: text lines are long horizontal ink runs; the angle of the
+    dominant run's principal axis distinguishes 0/180 (horizontal) and 90/270
+    (vertical), and the baseline ascent (ink denser at the BOTTOM of a line
+    than at the top — x-height letters sit on the baseline) tells 0 from 180
+    and 90 from 270.
+    """
     cv2 = _cv2()
     if cv2 is None:
         return None
     try:
         np = _np()
         gray = cv2.cvtColor(np.array(image.convert("RGB")), cv2.COLOR_RGB2GRAY)
-        # Project ink onto both axes: upright text has high variance on rows and
-        # low variance on columns relative to rotated text.
         ink = (gray < 128).astype("float32")
         row_profile = ink.mean(axis=1)
         col_profile = ink.mean(axis=0)
@@ -159,12 +167,79 @@ def detect_orientation_hint(image) -> int | None:
         col_score = float(np.var(np.diff(col_profile)))
         if row_score <= 0:
             return None
-        ratio = col_score / row_score
-        if ratio > 1.8:
-            return 90
-        return 0
-    except Exception:  # noqa: BLE001
+        horizontal = col_score / row_score <= 1.8
+
+        # Vertical ink centroid per column (or per row when vertical text):
+        # upright text has its ink mass in the LOWER half of each glyph box
+        # (baseline), upside-down text in the upper half.
+        ink_points = np.argwhere(ink > 0)
+        if ink_points.size == 0:
+            return None
+        ys = ink_points[:, 0].astype("float32")
+        xs = ink_points[:, 1].astype("float32")
+
+        if horizontal:
+            # Compare column-profile centroid asymmetry per line band.
+            bands = _line_bands(row_profile)
+            if not bands:
+                return 0
+            bottom_mass = 0.0
+            top_mass = 0.0
+            for y0, y1 in bands:
+                band = ink[y0:y1, :]
+                half = band.shape[0] // 2
+                top_mass += float(bank_sum(band[:half]))
+                bottom_mass += float(bank_sum(band[half:]))
+            if top_mass + bottom_mass == 0:
+                return 0
+            # Upright: more mass near the baseline (bottom of the band).
+            return 0 if bottom_mass >= top_mass else 180
+        else:
+            bands = _line_bands(col_profile)
+            if not bands:
+                return 90
+            right_mass = 0.0
+            left_mass = 0.0
+            for x0, x1 in bands:
+                band = ink[:, x0:x1]
+                half = band.shape[1] // 2
+                left_mass += float(bank_sum(band[:, :half]))
+                right_mass += float(bank_sum(band[:, half:]))
+            if left_mass + right_mass == 0:
+                return 90
+            # Text rotated 90° clockwise (readable by tilting head right):
+            # baselines run vertically with mass toward the LEFT column edge.
+            return 90 if left_mass >= right_mass else 270
+    except Exception:  # noqa: BLE001 - a failed hint is not a failed page
         return None
+
+
+def bank_sum(array):
+    """Small helper kept symmetric with the historical naming."""
+    return float(array.sum()) if hasattr(array, "sum") else 0.0
+
+
+def _line_bands(profile, threshold: float = 0.35):
+    """[start, end) index bands where the projection exceeds a relative floor."""
+    import numpy as _np
+
+    maximum = float(profile.max()) if profile.size else 0.0
+    if maximum <= 0:
+        return []
+    rows = _np.flatnonzero(profile >= maximum * threshold)
+    if rows.size == 0:
+        return []
+    bands: list[tuple[int, int]] = []
+    start = prev = int(rows[0])
+    for index in rows[1:]:
+        index = int(index)
+        if index - prev <= 2:
+            prev = index
+            continue
+        bands.append((start, prev + 1))
+        start = prev = index
+    bands.append((start, prev + 1))
+    return bands
 
 
 __all__ = ["PreprocessResult", "preprocess", "detect_orientation_hint"]

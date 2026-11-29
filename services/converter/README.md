@@ -100,7 +100,7 @@ stress. A pasta `stress/pdfs` não faz parte do repositório; veja
 [`../../docs/TESTING.md`](../../docs/TESTING.md#stress-contra-o-corpus-dourado-3208-pdfs).
 
 A quantidade de testes muda com o código; o resumo do pytest é a referência.
-Testes que dependem de Ollama ou do GLM-OCR são pulados quando o serviço ou o
+Testes que dependem de Ollama ou do modelo de OCR são pulados quando o serviço ou o
 modelo não existem.
 
 ## Estrutura
@@ -135,7 +135,7 @@ sem privilégios (uid 10001). Dentro do contêiner, os caminhos padrão ficam em
 `/app/data/` (o diretório de trabalho é `/app`). A imagem também cria `/data/storage`,
 mas nenhum padrão aponta para ele: para usá-lo, defina `STORAGE_LOCAL_ROOT=/data/storage`
 e monte um volume. Para persistência, use caminhos absolutos em um volume. O
-GLM-OCR não está na imagem: ele depende de um Ollama alcançável (`GLMOCR_HOST`/`GLMOCR_PORT`).
+O motor de OCR não está na imagem: ele depende de um Ollama alcançável (`OCR_VLM_HOST`/`OCR_VLM_PORT`) com o modelo `openbmb/minicpm-ocr1.0:f16`.
 Dentro do contêiner o uvicorn escuta em `0.0.0.0` (`CMD` do Dockerfile). A exposição
 ao host depende apenas do mapeamento de portas do `docker run`. Veja
 [`../../docs/DEPLOY.md`](../../docs/DEPLOY.md).
