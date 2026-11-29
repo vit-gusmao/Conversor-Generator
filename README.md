@@ -19,7 +19,7 @@ onde foi.
 > - Por padrão, todos os serviços escutam em `127.0.0.1` (somente sua máquina).
 > - Os arquivos, o banco e os resultados ficam em pastas locais (veja
 >   [Onde ficam seus arquivos](#onde-ficam-seus-arquivos)).
-> - O OCR (Ollama, Tesseract, RapidOCR) e o assistente rodam localmente. Nada é
+> - O OCR híbrido (MiniCPM-OCR via Ollama) e o assistente (qwen3.5:9b) rodam localmente. Nada é
 >   enviado a serviços externos para converter um documento.
 > - Não há limite de páginas por documento. O limite de tamanho do upload é
 >   configurável (padrão de 50 MiB).
@@ -35,7 +35,7 @@ quedas.
 
 - Telas novas: **Fontes** (`/sources`) e **Agendamentos** (`/schedules`).
 - Aplicativo Windows (`conversor-generator.exe`) que supervisa o backend e
-  configura GLM-OCR/LLM local — ver [docs/DESKTOP.md](docs/DESKTOP.md).
+  configura o OCR MiniCPM e o assistente qwen3.5:9b locais — ver [docs/DESKTOP.md](docs/DESKTOP.md).
 - Comportamento detalhado, políticas de atraso/sobreposição, limites de formatos
   e flags: [docs/SOURCES_AND_AUTOMATION.md](docs/SOURCES_AND_AUTOMATION.md).
 
@@ -102,8 +102,12 @@ continua validando dono, raiz e caminho real em cada leitura.
   do artefato; o diagnóstico continua acessível.
 - **Progresso em tempo real:** eventos por SSE com retomada por `Last-Event-ID`.
   É possível cancelar e refazer uma conversão.
-- **OCR com degradação explícita:** GLM-OCR via Ollama (opcional, local),
-  Tesseract e RapidOCR (conforme o extra instalado). Sem motor de OCR, páginas
+- **OCR híbrido obrigatório (plano 01):** toda página passa por texto nativo
+  duplo (pdfplumber + PyMuPDF), render PyMuPDF, layout PP-DocLayoutV3 e leitura
+  visual por região com o MiniCPM-OCR (Ollama). Sem o modelo ou o serviço, o
+  run falha com código explícito — nunca degrada em silêncio.
+  Reconhecedores determinísticos (Tesseract/RapidOCR) permanecem como fallback
+  fora do caminho híbrido. Sem motor de OCR, páginas
   digitalizadas falham de forma explícita; nenhum texto é inventado.
 - **Assistente local (opcional):** RAG sobre conversões do próprio usuário, com
   respostas que citam fontes, usando Qwen3.5-4B via Ollama. Vem desativado por
@@ -123,7 +127,9 @@ principais:
   recuperado com destino) e não **precisão**, que só é medida contra um gabarito.
 - O estado `REVIEW_REQUIRED` e o endpoint de revisão humana **não existem**. Veja
   [docs/FLOW.md](docs/FLOW.md#limitações-e-divergências-conhecidas).
-- O GLM-OCR devolve texto, não coordenadas por palavra. A geometria é
+- O VLM de OCR devolve texto (e tabelas HTML/Markdown); a geometria vem das
+  palavras nativas alinhadas e da projeção de tinta. Toda decisão de fusão
+  (agree/mixed/ocr_only/…) fica registrada na auditoria.
   reconstruída de forma determinística e a confiança é constante; ambas ficam
   registradas na auditoria.
 - `ocr.languages` e `ocr.strategy` são aceitos, mas não são aplicados.
@@ -176,7 +182,7 @@ detalhado, com estados e eventos, está em [docs/FLOW.md](docs/FLOW.md).
 5. **Inspeção.** O motor verifica criptografia, conteúdo ativo e limites, e
    classifica cada página como nativa, digitalizada ou híbrida.
 6. **Extração.** Texto nativo é lido direto do PDF. Páginas digitalizadas passam
-   por OCR (GLM-OCR via Ollama, RapidOCR ou Tesseract). Layout e ordem de leitura
+   pelo OCR híbrido (MiniCPM-OCR por região via Ollama). Layout e ordem de leitura
    são reconstruídos, e cada página grava um checkpoint.
 7. **Estruturação.** O motor extrai campos `Rótulo: valor`, detecta tabelas,
    reconcilia tabelas que continuam entre páginas e normaliza datas, moedas,
@@ -255,8 +261,8 @@ flowchart LR
     API --> DBA[("Banco da API<br/>SQLite ou PostgreSQL")]
     Conv --> DBC[("Banco do motor<br/>SQLite ou PostgreSQL")]
     Conv --> Store[("Armazenamento<br/>disco local ou S3/MinIO")]
-    Conv --> Tess["Tesseract / RapidOCR<br/>(OCR)"]
-    Conv -.->|"opcional"| Ollama["Ollama<br/>GLM-OCR e assistente"]
+    Conv --> Hybrid["Híbrido: PyMuPDF + layout PP-DocLayoutV3<br/>+ MiniCPM-OCR por região"]
+    Conv -.->|"opcional"| Ollama["Ollama<br/>MiniCPM-OCR e assistente qwen3.5:9b"]
     Conv -.->|"CONVERTER_QUEUE=celery"| Redis[("Redis + worker Celery")]
 ```
 
@@ -609,4 +615,4 @@ feitos inteiramente na sua máquina, como descrito neste documento.
 
 Projeto proprietário. Todos os direitos reservados.
 
-Ponto de atenção: o extra opcional `glmocr-sdk` (em `services/converter/pyproject.toml`) depende de PyMuPDF, que é AGPL; o motor não o usa por padrão, então revise a licença antes de habilitá-lo em um produto distribuído.
+Ponto de atenção: o **PyMuPDF é AGPL-3.0** (ou licença comercial da Artifex) e é dependência central do pipeline híbrido (plano 01). O produto é de uso local do dono; qualquer distribuição do instalador exige decisão de licenciamento. Veja [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).

@@ -214,3 +214,34 @@ projeto adota [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 - OCR por célula ou linha existe no componente, mas ainda não é acionado pelo
   pipeline.
 - A execução com Docker Compose não foi verificada no ambiente de construção.
+
+## Não publicado — plano 01 (OCR híbrido obrigatório)
+
+### Adicionado
+- Pipeline híbrido obrigatório em toda página: texto nativo duplo (pdfplumber +
+  PyMuPDF), render PyMuPDF em PNG, imagens embutidas extraídas, layout
+  PP-DocLayoutV3 e leitura MiniCPM-OCR por região com zoom adaptativo e
+  cobertura completa (`coverage_ratio` no audit).
+- Coordenador de modelos (`llm/coordinator.py`) para o revezamento OCR ↔
+  assistente sob `OLLAMA_MAX_LOADED_MODELS=1`, com estado em
+  `GET /api/v1/models/activity`.
+- `pdf2x models install-layout`, `pdf2x roots grant/list/revoke` e status do
+  modelo de layout em `/health/ready`.
+- Cache VLM LRU em disco (`HYBRID_CACHE_MAX_MB`) e fingerprint de checkpoint
+  completo (modelo OCR, manifest do layout, parâmetros de zoom/fusão).
+- Clientes falsos determinísticos (`OLLAMA_FAKE=1`) para testes e e2e.
+- `THIRD_PARTY_LICENSES.md` (AGPL do PyMuPDF documentado — D16).
+
+### Alterado
+- OCR padrão: `openbmb/minicpm-ocr1.0:f16` (via `/api/chat`), com prompt por
+  categoria (texto/tabela/fórmula) e geometria ancorada nas palavras nativas.
+- Fusão determinística por região (§4): agree/mixed/ocr_only/native_untrusted/
+  native_plus_raster/ocr_preferred/table_vlm registrada na tabela `decisions`.
+- Orientação da página: hint 0/90/180/270 (180 e 270 agora são alcançáveis).
+- ENGINE_VERSION 2.0.0 e checkpoint SCHEMA_VERSION 2 (checkpoints antigos são
+  ignorados com segurança).
+
+### Removido
+- Motor GLM-OCR (`glm-ocr*`, `gemma*` rejeitados com `OCR_MODEL_DEPRECATED`),
+  variáveis `GLMOCR_*`, `CONVERTER_OCR_CALL_TIMEOUT_SECONDS` e o extra
+  `glmocr-sdk`. `pypdfium2` sai do caminho de OCR e das dependências.

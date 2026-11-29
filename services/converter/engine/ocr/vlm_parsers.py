@@ -1,4 +1,4 @@
-"""VLM output parsers (plano 01/P1-T5, moved/extended from glmocr.py).
+"""VLM output parsers (plano 01/P1-T5; herdados do motor de OCR anterior).
 
 The MiniCPM-OCR answers with plain text, an HTML table, a Markdown table or
 LaTeX — each task prompt gets its own parser here, shared by the hybrid

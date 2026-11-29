@@ -1,4 +1,4 @@
-"""Deterministic geometry helpers (moved from glmocr.py, plano 01/D12).
+"""Deterministic geometry helpers (plano 01/D12; movidos do motor de OCR anterior).
 
 Ink-projection utilities that anchor OCR text to pixel boxes. The hybrid
 pipeline uses them for OCR words without a native anchor and for residual

@@ -12,8 +12,8 @@
   para reproduzir o ambiente da CI. No Windows, se o executável não estiver no
   `PATH`, aponte-o com `TESSERACT_CMD`.
 - Dependências Python de teste: `pip install -e ".[test]"` em `services/converter`.
-- Ollama com o modelo `glm-ocr:latest` é **opcional**. Sem ele, os testes de GLM-OCR
-  reais são pulados (veja [Testando o GLM-OCR](#testando-o-glm-ocr)).
+- Ollama com o modelo `openbmb/minicpm-ocr1.0:f16` é **opcional**. Sem ele, os testes de MiniCPM-OCR (híbrido por região)
+  reais são pulados (veja [Testando o MiniCPM-OCR (híbrido por região)](#testando-o-minicpm-ocr-híbrido-por-região)).
 
 ## Corpus de referência
 
@@ -91,7 +91,7 @@ publica o artefato `conversor-generator-windows-x64`.
 | `test_pipeline.py` | conversão ponta a ponta por fixture |
 | `test_excel.py` | writer + auditor (imagem, fórmula, divergência) |
 | `test_api.py` | contrato HTTP, SSE, auth, idempotência, auditoria |
-| `test_ocr_glm.py` | GLM-OCR: cliente Ollama, geometria, HTML de tabela, registry |
+| `test_ocr_minicpm.py` | MiniCPM-OCR (híbrido por região): cliente `/api/chat`, parsers HTML/Markdown, retry e probe |
 | `test_audit_fixes.py` | regressões da auditoria: fórmula, cobertura, campos, tabelas, moeda, conciliação, caracteres ilegais, locale |
 | `test_consolidated_sheet.py` | aba consolidada `Todos os dados`: união de colunas, proveniência `Aba`/`Página`, ausência de aba duplicada em documento com uma tabela, arquivo único com todas as abas |
 | `test_stress_rules.py` | regras reveladas pelo stress: camada de texto invisível, separador decimal por valor, números acima de 15 dígitos como texto, prosa que não é tabela, linha deslocada, tabela sem geometria, precisão do Excel |
@@ -144,7 +144,7 @@ O teste com OCR real em 10.000 páginas exige GPU e modelo local. Ele não faz p
 da CI. É uma homologação manual: não há registro versionado dos resultados neste
 repositório. Ao executá-la, anote data, máquina, versão do motor e resultado.
 
-## Testando o GLM-OCR
+## Testando o MiniCPM-OCR (híbrido por região)
 
 O adapter (`engine/ocr/glmocr.py`) é testado em três níveis:
 
@@ -161,11 +161,11 @@ O adapter (`engine/ocr/glmocr.py`) é testado em três níveis:
 3. **Ponta a ponta** — `test_scanned_page_is_recovered_by_glm_ocr` exige que a
    página sem camada de texto volte como `text_source="ocr"` e que o evento
    `OCR_COMPLETED` registre `engine`, `model` e `boxing_method`. Este teste precisa
-   de um Ollama acessível com `glm-ocr:latest`.
+   de um Ollama acessível com `openbmb/minicpm-ocr1.0:f16`.
 
 Os testes de degradação (`no_engine=True` em `run_fixture`) **simulam a
 ausência de motor** em vez de depender do que está instalado na máquina — assim
-o caminho "falha sem inventar" continua verificável mesmo com o GLM-OCR ativo.
+o caminho "falha sem inventar" continua verificável mesmo com o MiniCPM-OCR (híbrido por região) ativo.
 
 ## O que cada camada garante
 
@@ -231,7 +231,7 @@ cd services/converter
   a suíte Testing Library cobrem os componentes e a regressão de tipos.
 - `docker compose up`: não há execução registrada da composição neste
   repositório. Ela foi escrita e revisada; os modos sem container foram executados.
-- OCR real: o GLM-OCR depende de um Ollama local com `glm-ocr:latest` e, para a
+- OCR real: o MiniCPM-OCR (híbrido por região) depende de um Ollama local com `openbmb/minicpm-ocr1.0:f16` e, para a
   velocidade medida em [CONVERSION.md](CONVERSION.md), de GPU. Sem isso, o adapter
   é coberto pelos testes unitários; a qualidade do OCR só é medida pelo stress, que
   depende do corpus local.
@@ -383,6 +383,6 @@ os números com OCR vêm apenas da amostra estratificada acima.
 ### O que NÃO é coberto por automação aqui
 
 - Instalação em Windows limpo sem Node/Python/Docker.
-- OCR/LLM com GPU real (depende de hardware; `GLMOCR_*`/`ASSISTANT_*`).
+- OCR/LLM com GPU real (depende de hardware; `OCR_VLM_*`/`ASSISTANT_*`).
 - Assinatura de código e auto-update.
 - Medições de instalador/memória em cenários grandes.

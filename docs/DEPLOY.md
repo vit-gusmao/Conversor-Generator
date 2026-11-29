@@ -124,12 +124,12 @@ faça commit de valores reais.
 
 - **Tesseract** já vem instalado na imagem do motor (`tesseract-ocr` e
   `tesseract-ocr-por`). Não é preciso configurar nada para ele.
-- **GLM-OCR** depende do Ollama. Dentro de um container, `GLMOCR_HOST=127.0.0.1`
+- **MiniCPM-OCR** depende do Ollama. Dentro de um container, `OCR_VLM_HOST=127.0.0.1`
   aponta para o próprio container, e não para a máquina host. O compose não repassa
-  as variáveis `GLMOCR_*` ao motor, então, com a configuração padrão, o GLM-OCR fica
-  indisponível dentro do compose. Para usá-lo, defina `GLMOCR_HOST` e `GLMOCR_PORT`
+  as variáveis `OCR_VLM_*` ao motor, então, com a configuração padrão, o OCR fica
+  indisponível dentro do compose. Para usá-lo, defina `OCR_VLM_HOST` e `OCR_VLM_PORT`
   com um endereço alcançável (por exemplo, `host.docker.internal`) no serviço
-  `converter` e no `worker`, ou defina `GLMOCR_ENABLED=false`. Sem Ollama, páginas
+  `converter` e no `worker`, ou defina `OCR_VLM_ENABLED=false`. Sem Ollama, páginas
   digitalizadas recorrem ao Tesseract ou falham de forma explícita. Os motores e a
   ordem de escolha estão em [CONVERSION.md](CONVERSION.md#motores-locais).
 - **Ollama com GPU** depende de drivers e do runtime de GPU do Docker no seu host.

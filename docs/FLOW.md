@@ -41,7 +41,7 @@ flowchart LR
     C --> S[("Armazenamento local (padrão) ou S3")]
     C --> Q["Fila inline (tabela engine_jobs)"]
     Q --> W["Worker: pipeline de conversão"]
-    W --> OL["Ollama :11434 (GLM-OCR, assistente)"]
+    W --> OL["Ollama :11434 (MiniCPM-OCR (híbrido por região), assistente)"]
     W --> OC["RapidOCR ou Tesseract (locais)"]
 ```
 
@@ -56,7 +56,7 @@ flowchart LR
 | Fila inline | [services/converter/jobqueue/inline.py](../services/converter/jobqueue/inline.py) | não tem porta | não tem | `ThreadPoolExecutor` com `CONVERTER_WORKERS` (padrão 2) dentro do processo do motor. |
 | Worker Celery | [services/converter/worker/celery_app.py](../services/converter/worker/celery_app.py) | não tem porta | não tem | Só no Compose. Fila `pdf-native`. |
 | Adaptador MCP | [apps/mcp](../apps/mcp) | stdio (padrão) ou 7801 | `PDF2X_MCP_HOST=127.0.0.1` | Opcional. Expõe a API a clientes MCP. Rota HTTP `/mcp`. |
-| Ollama | externo, instalado por você | 11434 | `127.0.0.1` | Opcional. GLM-OCR para páginas digitalizadas e o assistente. |
+| Ollama | externo, instalado por você | 11434 | `127.0.0.1` | Opcional. MiniCPM-OCR (híbrido por região) para páginas digitalizadas e o assistente. |
 | Tesseract / RapidOCR | binário ou pacote local | não tem | não tem | Motores de OCR de fallback. |
 | PostgreSQL, Redis, MinIO | só no Compose | não publicadas | rede interna `backend` | Banco, broker e armazenamento S3. Não são acessíveis do host. |
 | nginx | [apps/web/nginx.conf.template](../apps/web/nginx.conf.template) | 80 no contêiner, publicada em `127.0.0.1:${WEB_PORT:-8080}` | `127.0.0.1` | Serve a SPA e faz proxy de `/api/` para `api:3000`. |
@@ -85,7 +85,7 @@ O arquivo [starter-local-server.cmd](../starter-local-server.cmd) na raiz faz, e
 
 1. Valida `CONVERTER_PORT` (padrão `8000`) e sonda `http://127.0.0.1:<porta>/health`. Se já responder, abre o navegador e encerra, sem subir outro processo.
 2. Se a porta estiver ocupada por outro processo, aborta com erro.
-3. Verifica o OCR: se o Ollama está instalado, respondendo e com o modelo `glm-ocr`. É apenas um aviso e nunca bloqueia a inicialização.
+3. Verifica o OCR: se o Ollama está instalado, respondendo e com o modelo `openbmb/minicpm-ocr1.0:f16`. É apenas um aviso e nunca bloqueia a inicialização.
 4. Garante o ambiente `services\converter\.venv` (ou `CG_VENV_DIR`). Se não existir, ou se não funcionar ou usar Python abaixo de 3.11, procura um Python 3.11+ (`py -3.12`, `py -3.13`, ..., `python`) e recria o venv. Se não houver Python, tenta `winget install Python.Python.3.12` no usuário.
 5. Instala `pip install -e "services\converter[ocr,migrate]"`. Guarda um carimbo com o SHA256 de `pyproject.toml`: só reinstala quando ele muda ou quando os imports básicos falham. O log fica em `.venv\install.log`.
 6. Se `apps\web\dist\index.html` não existir (ou com `--rebuild-web`), compila `packages\contracts` e `apps\web` com `npm ci` e `npm run build`. Exige Node.js 20.19+ ou 22+ (tenta `winget install OpenJS.NodeJS.LTS`). Se o build falhar, a API continua disponível, sem interface.
@@ -470,7 +470,7 @@ Não há teto de páginas. Com `LARGE_DOCUMENT_PIPELINE_ENABLED=true` (padrão),
 - Cada página extraída gera um checkpoint em `runs/<run_id>/pages/extract/<NNNNNN>.json.gz`, com uma linha em `page_checkpoints`. A linha guarda o hash do documento de origem, a versão do motor e um hash das opções.
 - Um checkpoint só é reaproveitado quando as três chaves batem e `CHECKPOINT_REUSE_ENABLED=true`, e somente dentro da mesma execução (`run_id`) quando ela é redistribuída após queda (tentativa 2 ou mais da unidade). Um "Repetir" do usuário cria outra execução e não reaproveita nada. Veja [Repetir, cancelar e excluir](#repetir-cancelar-e-excluir).
 - Se uma página falhar com exceção, ela é preservada com status `failed` e o problema `PAGE_FAILED` aparece na auditoria. O processamento continua com as demais páginas, e a qualidade resultante tende a ser `partial`.
-- Cada chamada de OCR tem prazo próprio: `GLMOCR_REQUEST_TIMEOUT`, padrão 300 s. Esse prazo vale para uma unidade (uma chamada), não para o documento inteiro.
+- Cada chamada de OCR tem prazo próprio: `OCR_VLM_REQUEST_TIMEOUT`, padrão 300 s. Esse prazo vale para uma unidade (uma chamada), não para o documento inteiro.
 - A renderização das páginas para OCR usa `CONVERTER_RENDER_DPI`, padrão 300.
 
 ### Motores de OCR
@@ -479,17 +479,17 @@ A ordem de preferência está em [services/converter/engine/ocr/engines.py](../s
 
 | Ordem | Motor | Como é detectado | Observação |
 |---|---|---|---|
-| 1 | GLM-OCR via Ollama | Ollama respondendo em `GLMOCR_HOST:GLMOCR_PORT` (padrão `127.0.0.1:11434`) e o modelo `GLMOCR_MODEL` (padrão `glm-ocr:latest`) listado em `/api/tags`. A checagem é cacheada por `GLMOCR_PROBE_CACHE_SECONDS` (60 s). | Único caminho com GPU. A GPU é usada pelo próprio Ollama, não pelo motor. Confiança fixa em `GLMOCR_CONFIDENCE` (0,90), porque o modelo não fornece confiança por palavra. |
+| 1 | MiniCPM-OCR (híbrido por região) via Ollama | Ollama respondendo em `OCR_VLM_HOST:OCR_VLM_PORT` (padrão `127.0.0.1:11434`) e o modelo `OCR_VLM_MODEL` (padrão `openbmb/minicpm-ocr1.0:f16`) listado em `/api/tags`. A checagem é cacheada por `OCR_VLM_PROBE_CACHE_SECONDS` (60 s). | Único caminho com GPU. A GPU é usada pelo próprio Ollama, não pelo motor. Confiança fixa em `OCR_VLM_CONFIDENCE` (0,90), porque o modelo não fornece confiança por palavra. |
 | 2 | RapidOCR | Pacote `rapidocr_onnxruntime` instalado (extra `ocr`). | Local, sem GPU. |
 | 3 | Tesseract | Pacote `pytesseract` e o binário `tesseract` no `PATH`. No Windows, também procura em `C:\Program Files\Tesseract-OCR\` e `C:\Program Files (x86)\Tesseract-OCR\`. | Defina `TESSERACT_CMD` se o binário estiver em outro lugar. |
 | - | `NullEngine` | Quando nenhum motor acima está disponível. | Registra `OCR_UNAVAILABLE`, deixa a região sem classificação e nunca inventa texto. |
 
-Para forçar um motor, defina `CONVERTER_OCR_ENGINE` com `glm-ocr`, `rapidocr` ou `tesseract`. O motor escolhido é só uma preferência: se ele não estiver disponível, a ordem normal continua valendo.
+Para forçar um motor, defina `CONVERTER_OCR_ENGINE` com `minicpm-ocr`, `rapidocr` ou `tesseract`. O motor escolhido é só uma preferência: se ele não estiver disponível, a ordem normal continua valendo.
 
-Para instalar o GLM-OCR, rode uma vez, com internet:
+Para instalar o MiniCPM-OCR (híbrido por região), rode uma vez, com internet:
 
 ```powershell
-ollama pull glm-ocr:latest
+ollama pull openbmb/minicpm-ocr1.0:f16
 ollama list
 ```
 
@@ -834,7 +834,7 @@ A busca é lexical. Os trechos são tokenizados, pontuados por frequência e rar
 | Vite (dev) | `localhost:5173` | configuração do Vite |
 | MCP HTTP | `127.0.0.1:7801` | `PDF2X_MCP_HOST`, `PDF2X_MCP_PORT` |
 | nginx (Compose) | `127.0.0.1:8080` | `WEB_PORT` |
-| Ollama | `127.0.0.1:11434` | `GLMOCR_HOST`, `GLMOCR_PORT`, `ASSISTANT_HOST`, `ASSISTANT_PORT` |
+| Ollama | `127.0.0.1:11434` | `OCR_VLM_HOST`, `OCR_VLM_PORT`, `ASSISTANT_HOST`, `ASSISTANT_PORT` |
 
 Os padrões ficam em loopback, então só processos desta máquina conseguem se conectar. Se você mudar `API_HOST` ou `--host` para `0.0.0.0`, qualquer máquina da rede local passa a acessar a API, sem nenhuma autenticação além do device id. Não faça isso sem um proxy e autenticação.
 
@@ -842,7 +842,7 @@ Os padrões ficam em loopback, então só processos desta máquina conseguem se 
 
 | Destino | Quando acontece | Observação |
 |---|---|---|
-| Ollama (GLM-OCR e assistente) | Conversão de página digitalizada, e conversas do assistente. | Padrão é local. Se `GLMOCR_HOST` ou `ASSISTANT_HOST` apontar para outra máquina, as imagens das páginas e os textos das conversas saem da sua máquina. |
+| Ollama (MiniCPM-OCR (híbrido por região) e assistente) | Conversão de página digitalizada, e conversas do assistente. | Padrão é local. Se `OCR_VLM_HOST` ou `ASSISTANT_HOST` apontar para outra máquina, as imagens das páginas e os textos das conversas saem da sua máquina. |
 | Callback do NestJS | Quando `CONVERTER_CALLBACK_URL` está definido (Compose e, se você configurar, modo completo). | Destino local por padrão. |
 | S3 ou MinIO | Quando `STORAGE_BACKEND=s3`. | Desligado no modo local. No Compose, o MinIO é local. |
 | Internet, na instalação | `pip install`, `npm install`, `ollama pull`, `docker compose build`. | Acontece uma vez, na preparação. |

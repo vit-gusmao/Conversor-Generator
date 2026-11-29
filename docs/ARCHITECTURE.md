@@ -132,7 +132,7 @@ services/converter/
     pipeline.py   orquestração, progresso e cancelamento
     inspector/    validação, criptografia, AcroForm, conteúdo ativo
     extraction/   texto nativo e qualidade da camada textual
-    ocr/          rasterização, OpenCV, motores (GLM-OCR via Ollama), reconciliação
+    ocr/          rasterização PyMuPDF, OpenCV, MiniCPM-OCR via Ollama, reconciliação
     layout/       linhas, blocos, ordem de leitura, regiões
     fields/       rótulo/valor, registros
     tables/       lattice, stream, híbrido, adaptadores Docling/Camelot
@@ -366,7 +366,7 @@ Notas:
   desktop não há CORS: a interface é servida pelo próprio processo.
 - Chamadas de saída, todas locais por padrão:
   - Ollama, para o assistente (`ASSISTANT_HOST`, padrão `127.0.0.1`) e para o
-    GLM-OCR (`GLMOCR_HOST`:`GLMOCR_PORT`, padrão `127.0.0.1:11434`). Se apontado
+    MiniCPM-OCR (`OCR_VLM_HOST`:`OCR_VLM_PORT`, padrão `127.0.0.1:11434`). Se apontado
     para outra máquina, os dados saem dela.
   - MinIO ou S3, só com `STORAGE_BACKEND=s3`.
   - Redis, só com a fila `celery`.

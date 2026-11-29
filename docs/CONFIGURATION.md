@@ -186,9 +186,9 @@ Caminhos relativos a `services/converter/`. Os nomes de variável são os aliase
 | `UPLOAD_CONCURRENCY` | `3` | `config.py` (campo `upload_concurrency`) | lido mas sem efeito | Paralelismo de envio. | Nenhum leitor no motor. A web usa 3 fixo (`MAX_PARALLEL_TRANSFERS`). |
 | `CHECKPOINT_REUSE_ENABLED` | `true` | `engine/pipeline.py` | ativo | Reaproveita os checkpoints por página quando a mesma execução é retomada. | |
 | `CONVERTER_PAGE_WINDOW` | `25` | `config.py` | lido mas sem efeito | Janela de páginas por checkpoint. | Sem leitor. |
-| `CONVERTER_OCR_CALL_TIMEOUT_SECONDS` | `300` | `config.py` | lido mas sem efeito | Timeout de uma chamada de OCR. | Sem leitor. O timeout efetivo é `GLMOCR_REQUEST_TIMEOUT` no GLM-OCR e `CONVERTER_TASK_TIMEOUT_SECONDS` no Tesseract. |
+| `(removido: o timeout por chamada é OCR_VLM_TIMEOUT_SECONDS)` | `300` | `config.py` | lido mas sem efeito | Timeout de uma chamada de OCR. | Sem leitor. O timeout efetivo é `OCR_VLM_TIMEOUT_SECONDS` no MiniCPM-OCR e `CONVERTER_TASK_TIMEOUT_SECONDS` no Tesseract. |
 
-### OCR e GLM-OCR
+### OCR híbrido (MiniCPM-OCR + PP-DocLayoutV3)
 
 | Variável | Padrão | Lido em | Status | O que faz | Observações |
 |---|---|---|---|---|---|
@@ -197,19 +197,19 @@ Caminhos relativos a `services/converter/`. Os nomes de variável são os aliase
 | `CONVERTER_OCR_MIN_CONFIDENCE` | `0.45` | `engine/ocr/ocr_runner.py` | ativo | Confiança mínima de uma palavra reconhecida. | |
 | `CONVERTER_OCR_MAX_PIXELS` | `40000000` | `engine/ocr/rasterize.py` | ativo | Teto de pixels de uma página rasterizada. Acima disso, a escala é reduzida. | |
 | `CONVERTER_MAX_FALLBACK_ATTEMPTS` | `2` | `engine/ocr/ocr_runner.py` | ativo | Tentativas extras com imagem melhorada quando o OCR falha. | Total de tentativas = valor + 1. |
-| `CONVERTER_OCR_ENGINE` | vazio (automático) | `engine/ocr/engines.py` (`os.getenv`) | ativo, só variável de processo | Motor preferido: `glm-ocr`, `rapidocr` ou `tesseract`. | Se o preferido não estiver disponível, a ordem padrão é usada. Sem nenhum motor, a região fica sem texto e registra `OCR_UNAVAILABLE`. |
+| `CONVERTER_OCR_ENGINE` | vazio (automático) | `engine/ocr/engines.py` (`os.getenv`) | ativo, só variável de processo | Motor preferido: `minicpm-ocr` (híbrido), `rapidocr` ou `tesseract`. | Se o preferido não estiver disponível, a ordem padrão é usada. Sem nenhum motor, a região fica sem texto e registra `OCR_UNAVAILABLE`. |
 | `TESSERACT_CMD` | vazio (usa o PATH) | `engine/ocr/engines.py` (`os.environ`) | ativo, só variável de processo | Caminho do executável do Tesseract. | No Windows, se não estiver no PATH, o motor procura em `C:\Program Files\Tesseract-OCR\` e `C:\Program Files (x86)\Tesseract-OCR\` e define a variável sozinho. |
-| `GLMOCR_ENABLED` | `true` | `engine/ocr/glmocr.py` | ativo | Habilita o GLM-OCR. | Mesmo com `true`, só é usado se o Ollama responder e o modelo estiver instalado. A verificação fica em cache por `GLMOCR_PROBE_CACHE_SECONDS`. |
-| `GLMOCR_HOST` | `127.0.0.1` | `engine/ocr/glmocr.py` | ativo | Host do Ollama. | |
-| `GLMOCR_PORT` | `11434` | `engine/ocr/glmocr.py` | ativo | Porta do Ollama. | |
-| `GLMOCR_MODEL` | `glm-ocr:latest` | `engine/ocr/glmocr.py` | ativo | Modelo usado no Ollama. | |
-| `GLMOCR_REQUEST_TIMEOUT` | `300` | `engine/ocr/glmocr.py` | ativo | Timeout de cada chamada ao Ollama, em segundos. | É o timeout de OCR que de fato vale. |
-| `GLMOCR_NUM_CTX` | `8192` | `engine/ocr/glmocr.py` | ativo | Janela de contexto enviada ao modelo. | |
-| `GLMOCR_NUM_PREDICT` | `4096` | `engine/ocr/glmocr.py` | ativo | Máximo de tokens gerados por página. | |
-| `GLMOCR_KEEP_ALIVE` | `30m` | `engine/ocr/glmocr.py` | ativo | Tempo que o modelo permanece carregado no Ollama. | |
-| `GLMOCR_NUM_GPU` | vazio (automático) | `engine/ocr/glmocr.py` | ativo | Número de camadas na GPU. Vazio deixa o Ollama decidir. | Verifique com `ollama ps`. |
-| `GLMOCR_CONFIDENCE` | `0.90` | `engine/ocr/glmocr.py` | ativo | Confiança constante atribuída às palavras do modelo de visão. | O modelo não fornece confiança por palavra. |
-| `GLMOCR_PROBE_CACHE_SECONDS` | `60` | `engine/ocr/glmocr.py` | ativo | Tempo em cache da verificação de disponibilidade do Ollama. | |
+| `OCR_VLM_ENABLED` | `true` | `engine/pipeline.py` | ativo | Liga/desliga o pipeline híbrido obrigatório (perfil desktop). Desligado, páginas digitalizadas falham com aviso explícito. | A sonda de disponibilidade é cacheada no motor (`engine/ocr/minicpm.py`, 60 s). |
+| `OCR_VLM_HOST` | `127.0.0.1` | `engine/pipeline.py` + `engine/ocr/minicpm.py` | ativo | Host do Ollama. | |
+| `OCR_VLM_PORT` | `11434` | `engine/pipeline.py` + `engine/ocr/minicpm.py` | ativo | Porta do Ollama. | |
+| `OCR_VLM_MODEL (padrão openbmb/minicpm-ocr1.0:f16)` | `glm-ocr:latest` | `engine/pipeline.py` + `engine/ocr/minicpm.py` | ativo | Modelo usado no Ollama. | |
+| `OCR_VLM_TIMEOUT_SECONDS` | `300` | `engine/pipeline.py` + `engine/ocr/minicpm.py` | ativo | Timeout de cada chamada ao Ollama, em segundos. | É o timeout de OCR que de fato vale. |
+| `OCR_VLM_NUM_CTX` | `8192` | `engine/pipeline.py` + `engine/ocr/minicpm.py` | ativo | Janela de contexto enviada ao modelo. | |
+| `OCR_VLM_NUM_PREDICT` | `4096` | `engine/pipeline.py` + `engine/ocr/minicpm.py` | ativo | Máximo de tokens gerados por página. | |
+| `OCR_VLM_KEEP_ALIVE` | `30m` | `engine/pipeline.py` + `engine/ocr/minicpm.py` | ativo | Tempo que o modelo permanece carregado no Ollama. | |
+| `OCR_VLM_NUM_GPU` | vazio (automático) | `engine/pipeline.py` + `engine/ocr/minicpm.py` | ativo | Número de camadas na GPU. Vazio deixa o Ollama decidir. | Verifique com `ollama ps`. |
+| `(removido: confiança derivada do alinhamento)` | `0.90` | `engine/pipeline.py` + `engine/ocr/minicpm.py` | ativo | Confiança constante atribuída às palavras do modelo de visão. | O modelo não fornece confiança por palavra. |
+| `GLMOCR_PROBE_CACHE_SECONDS` | `60` | `engine/pipeline.py` + `engine/ocr/minicpm.py` | ativo | Tempo em cache da verificação de disponibilidade do Ollama. | |
 
 ### Assistente
 

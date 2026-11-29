@@ -60,7 +60,7 @@ visuais. Isso elimina uma classe inteira de bugs de ordenação.
    limiarização adaptativa — sempre preservando a imagem original. O raster
    **original** é o que vai ao motor (a geometria depende dele); a versão
    melhorada é apenas fallback de reconhecimento;
-4. motor, na ordem de preferência: **GLM-OCR** (VLM local via Ollama, GPU) →
+4. motor, na ordem de preferência: **MiniCPM-OCR (híbrido por região)** (VLM local via Ollama, GPU) →
    RapidOCR → Tesseract (`--psm 6` página, `--psm 7` linha/célula);
 5. geometria: as faixas de linha saem da projeção de tinta; a posição x de cada
    palavra sai da **tinta da própria linha** (merge/split de trechos quando a
@@ -80,15 +80,15 @@ visuais. Isso elimina uma classe inteira de bugs de ordenação.
 ### Motores locais
 
 Quatro caminhos de OCR são possíveis. A escolha é feita em
-`engine/ocr/engines.py` (`get_engine`): `CONVERTER_OCR_ENGINE` (`glm-ocr`,
+`engine/ocr/engines.py` (`get_engine`): `CONVERTER_OCR_ENGINE` (`minicpm-ocr`,
 `rapidocr` ou `tesseract`) coloca o motor pedido na frente da ordem. Sem essa
-variável, a ordem é GLM-OCR → RapidOCR → Tesseract, e vale o primeiro disponível.
+variável, a ordem é MiniCPM-OCR (híbrido por região) → RapidOCR → Tesseract, e vale o primeiro disponível.
 Se nenhum estiver disponível, entra o `NullEngine` e a página falha de forma
 explícita.
 
 | Motor | Onde roda | Requisito | Observação |
 | --- | --- | --- | --- |
-| GLM-OCR | Ollama em `GLMOCR_HOST:GLMOCR_PORT` (padrão `127.0.0.1:11434`), modelo `GLMOCR_MODEL` (`glm-ocr:latest`) | Ollama no ar com o modelo instalado (`ollama pull glm-ocr:latest`) | a GPU é usada pelo próprio Ollama quando há VRAM (`ollama ps` mostra `100% GPU`). O motor não usa o cliente MaaS do SDK `glmocr` |
+| MiniCPM-OCR (híbrido por região) | Ollama em `OCR_VLM_HOST:OCR_VLM_PORT` (padrão `127.0.0.1:11434`), modelo `OCR_VLM_MODEL` (`openbmb/minicpm-ocr1.0:f16`) | Ollama no ar com o modelo instalado (`ollama pull openbmb/minicpm-ocr1.0:f16`) | a GPU é usada pelo próprio Ollama quando há VRAM (`ollama ps` mostra `100% GPU`). O motor fala direto com o Ollama por `/api/chat` |
 | RapidOCR | CPU, via onnxruntime (`rapidocr_onnxruntime`) | extra `ocr` do pacote (`pip install -e ".[ocr]"`) | não vem na imagem do motor, porque o extra `full` não o inclui |
 | Tesseract | binário local, chamado pelo pytesseract | `tesseract-ocr` no sistema; `TESSERACT_CMD` se não estiver no `PATH` | idiomas fixos `por+eng` em `engine/ocr/engines.py`. Não há variável de idioma: a chave `ocr.languages` não existe no código. A imagem do motor traz `tesseract-ocr-por` |
 | NullEngine | — | nenhum | sem motor, a região é registrada como não reconhecida (`OCR_UNAVAILABLE`); nada é inventado |
@@ -123,22 +123,22 @@ desfocado, banda de tinta única) e cada linha mantém sua própria caixa como
 proveniência. Valores não são reescritos: só as fronteiras de célula são
 inferidas.
 
-### Motor GLM-OCR
+### Motor MiniCPM-OCR (híbrido por região)
 
-`engine/ocr/glmocr.py` integra o modelo `glm-ocr:latest` servido pelo Ollama
+`engine/ocr/minicpm.py` integra o modelo `openbmb/minicpm-ocr1.0:f16` servido pelo Ollama
 (endpoint nativo `/api/generate`, o recomendado pelo repositório oficial). O
 processamento é **100% local e na GPU**: o Ollama carrega todas as camadas
 quando há VRAM (`ollama ps` mostra `100% GPU`).
 
 | Aspecto | Decisão |
 | --- | --- |
-| Seleção | automática quando `GLMOCR_ENABLED=true` e o modelo responde, por ser o primeiro da ordem padrão. `CONVERTER_OCR_ENGINE` muda só a ordem de preferência e não exclui os outros motores (veja [Motores locais](#motores-locais)) |
+| Seleção | automática quando `OCR_VLM_ENABLED=true` e o modelo responde, por ser o primeiro da ordem padrão. `CONVERTER_OCR_ENGINE` muda só a ordem de preferência e não exclui os outros motores (veja [Motores locais](#motores-locais)) |
 | Prompt | `Text Recognition:` (padrão), `Table Recognition:` (regiões de tabela), `Formula Recognition:` |
 | Determinismo | `temperature=0`, `num_ctx=8192` (evita truncar páginas densas), `keep_alive=30m` (mantém o modelo quente) |
 | Geometria | `projection_v1`: linhas por projeção de tinta (NumPy) casadas 1:1 com as linhas do modelo; `even_distribution`: distribuição ancorada na extensão de tinta quando a contagem diverge; `html_grid_v1`: grade inferida a partir do HTML de tabela |
 | Tabelas | a resposta `Table Recognition:` vem em HTML; é convertida em uma grade de células (uma por célula, com posição de linha/coluna) e **nunca** exportada como marcação crua |
 | Confiança | constante (`constant_vlm`), pois o VLM não devolve score por token — registrada como tal, não como precisão medida |
-| Auditoria | `OCR_STARTED`/`OCR_COMPLETED` carregam `model`, `api`, `num_ctx`, `gpu`, `boxing_method`, `confidence_policy`; o manifesto lista `glm-ocr` na tabela de motores |
+| Auditoria | `OCR_STARTED`/`OCR_COMPLETED` carregam `model`, `api`, `num_ctx`, `gpu`, `boxing_method`, `confidence_policy`; o manifesto lista `minicpm-ocr` na tabela de motores |
 
 Desempenho medido neste ambiente (página A4 a 300 DPI, modelo já carregado):
 ~0,7 s por página. A primeira chamada após o carregamento leva alguns segundos

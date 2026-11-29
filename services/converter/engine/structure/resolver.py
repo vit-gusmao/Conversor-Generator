@@ -488,7 +488,7 @@ def _cell_from_normalized(
         bbox=bbox,
         origin=origin,
         # `engine` names the reader that produced the characters (pdfplumber,
-        # glm-ocr, ...) when it is known; the resolver only decided the layout.
+        # minicpm-ocr, ...) when it is known; the resolver only decided the layout.
         engine=engine or ("semantic-field-resolver" if field_label else "table-builder"),
         confidence=confidence if confidence is not None else normalized.confidence,
         record_id=record_id,
