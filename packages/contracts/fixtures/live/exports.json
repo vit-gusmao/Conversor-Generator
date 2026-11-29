@@ -1,0 +1,66 @@
+{
+  "items": [
+    {
+      "export_id": "exp_8bcde241ce08431bae44264c68037b18",
+      "format": "xlsx",
+      "filename": "mixed_report.xlsx",
+      "mime_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "sha256": "dcfdb644d75d4e707b9d62176c164284a561ad2f8508db1dd02df66d16635de9",
+      "size_bytes": 7996,
+      "warnings": [],
+      "options": {},
+      "publication_status": "approved",
+      "created_at": "2026-11-29T21:34:14.186786",
+      "download_url": "/api/v1/conversions/conv_17acd5a248b748178a0612b18e62f65e/exports/exp_8bcde241ce08431bae44264c68037b18/download"
+    },
+    {
+      "export_id": "exp_3849d6f3610044a7899ad88c94386ce0",
+      "format": "txt",
+      "filename": "mixed_report.txt",
+      "mime_type": "text/plain; charset=utf-8",
+      "sha256": "d9ddc48926a004fa6ac8754853c1a7d4da21bc44a7f3f754e349df4bd29d2f7d",
+      "size_bytes": 318,
+      "warnings": [],
+      "options": {
+        "format": "txt",
+        "encoding": "utf-8",
+        "newline": "lf",
+        "page_separator": "form_feed",
+        "include_table_text": true,
+        "csv_profile": "interoperable",
+        "csv_delimiter": null,
+        "formula_policy": "safe",
+        "table_ids": null,
+        "value_mode": "original"
+      },
+      "publication_status": "approved",
+      "created_at": "2026-11-29T21:34:14.215766",
+      "download_url": "/api/v1/conversions/conv_17acd5a248b748178a0612b18e62f65e/exports/exp_3849d6f3610044a7899ad88c94386ce0/download"
+    },
+    {
+      "export_id": "exp_ca8251bd4603405faec1829c63f09f8a",
+      "format": "csv",
+      "filename": "mixed_report.csv",
+      "mime_type": "text/csv; charset=utf-8",
+      "sha256": "f93fb594e1d198be5249a330b76b2ff096f35c209508f9766b378531dd93ee14",
+      "size_bytes": 94,
+      "warnings": [],
+      "options": {
+        "format": "csv",
+        "encoding": "utf-8",
+        "newline": "lf",
+        "page_separator": "form_feed",
+        "include_table_text": true,
+        "csv_profile": "interoperable",
+        "csv_delimiter": null,
+        "formula_policy": "safe",
+        "table_ids": null,
+        "value_mode": "original"
+      },
+      "publication_status": "approved",
+      "created_at": "2026-11-29T21:34:14.230645",
+      "download_url": "/api/v1/conversions/conv_17acd5a248b748178a0612b18e62f65e/exports/exp_ca8251bd4603405faec1829c63f09f8a/download"
+    }
+  ],
+  "total": 3
+}

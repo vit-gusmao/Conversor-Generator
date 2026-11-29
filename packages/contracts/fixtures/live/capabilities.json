@@ -1,0 +1,197 @@
+{
+  "inputs": [
+    {
+      "type": "application/pdf",
+      "formats": [
+        "PDF"
+      ],
+      "outputs": [
+        "xlsx",
+        "txt",
+        "csv"
+      ],
+      "multipage": true,
+      "available": true
+    },
+    {
+      "type": "spreadsheet",
+      "formats": [
+        "XLSX",
+        "CSV"
+      ],
+      "outputs": [
+        "xlsx",
+        "txt",
+        "csv"
+      ],
+      "multipage": false,
+      "available": true
+    },
+    {
+      "type": [
+        "PNG",
+        "JPEG",
+        "BMP",
+        "TIFF",
+        "GIF"
+      ],
+      "group": "basic",
+      "outputs": [
+        "txt"
+      ],
+      "multipage": true,
+      "available": true,
+      "dependency": "Pillow",
+      "notes": null
+    },
+    {
+      "type": [
+        "WebP",
+        "APNG"
+      ],
+      "group": "web",
+      "outputs": [
+        "txt"
+      ],
+      "multipage": true,
+      "available": true,
+      "dependency": "Pillow[webp]",
+      "notes": null
+    },
+    {
+      "type": [
+        "ICO",
+        "PNM"
+      ],
+      "group": "advanced",
+      "outputs": [
+        "txt"
+      ],
+      "multipage": false,
+      "available": true,
+      "dependency": "Pillow",
+      "notes": null
+    },
+    {
+      "type": [
+        "JPEG2000"
+      ],
+      "group": "jpeg2000",
+      "outputs": [
+        "txt"
+      ],
+      "multipage": false,
+      "available": true,
+      "dependency": "Pillow[jpeg2000] (OpenJPEG)",
+      "notes": null
+    },
+    {
+      "type": [
+        "AVIF",
+        "HEIF/HEIC"
+      ],
+      "group": "advanced-modern",
+      "outputs": [
+        "txt"
+      ],
+      "multipage": false,
+      "available": true,
+      "dependency": "pillow-heif / Pillow[avif]",
+      "notes": null
+    },
+    {
+      "type": [
+        "PSD"
+      ],
+      "group": "photoshop",
+      "outputs": [
+        "txt"
+      ],
+      "multipage": false,
+      "available": true,
+      "dependency": "Pillow",
+      "notes": "PSD é lido pelo Pillow (imagem composta); não depende de rawpy."
+    },
+    {
+      "type": [
+        "DNG/RAW"
+      ],
+      "group": "photographic",
+      "outputs": [
+        "txt"
+      ],
+      "multipage": false,
+      "available": false,
+      "dependency": "rawpy (optional)",
+      "notes": "A composição/preview escolhida precisa ser registrada; RAW exige perfil de cor."
+    },
+    {
+      "type": [
+        "SVG"
+      ],
+      "group": "vector",
+      "outputs": [
+        "txt"
+      ],
+      "multipage": false,
+      "available": false,
+      "dependency": "cairosvg (optional, isolated and sanitised)",
+      "notes": "SVG é conteúdo ativo: rasterização isolada, sem rede, scripts ou referências externas."
+    }
+  ],
+  "outputs": [
+    {
+      "format": "txt",
+      "mime_type": "text/plain; charset=utf-8",
+      "extension": ".txt",
+      "description": "Texto por ordem de leitura, com separadores de página explícitos.",
+      "available": true
+    },
+    {
+      "format": "csv",
+      "mime_type": "text/csv; charset=utf-8",
+      "extension": ".csv",
+      "description": "Uma tabela por CSV; várias tabelas em pacote ZIP com manifesto.",
+      "available": true
+    },
+    {
+      "format": "xlsx",
+      "mime_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "extension": ".xlsx",
+      "description": "Planilha tipada com proveniência por célula.",
+      "available": true
+    }
+  ],
+  "ocr": {
+    "available": false,
+    "selected": null,
+    "engines": []
+  },
+  "limits": {
+    "max_bytes": 52428800,
+    "max_pages": null,
+    "max_image_frames": 500,
+    "max_image_megapixels": 40.0,
+    "max_job_megapixels": 200.0
+  },
+  "upload": {
+    "resumable": true,
+    "accepts_multiple": true,
+    "part_size_bytes": 8388608,
+    "max_part_bytes": 8388608,
+    "max_file_bytes": null,
+    "max_files_per_batch": null
+  },
+  "assistant": {
+    "enabled": false,
+    "model": "qwen3.5:4b",
+    "local": true
+  },
+  "features": {
+    "source_imports": true,
+    "spreadsheet_input": true,
+    "automation_executor": false,
+    "desktop_host": false,
+    "runtime_mode": "standalone"
+  }
+}

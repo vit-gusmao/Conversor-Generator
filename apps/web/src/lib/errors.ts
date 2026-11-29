@@ -23,6 +23,26 @@ const CODE_MESSAGES: Record<string, string> = {
   RUN_NOT_FOUND: 'Esta execução não existe mais ou pertence a outra sessão.',
   SOURCE_NOT_FOUND: 'A fonte desta agenda não existe mais. Escolha outra fonte.',
   SOURCE_DISABLED: 'A fonte desta agenda está desativada. Reative-a para executar.',
+  // P6-D2/D7: códigos novos dos planos 01-05 e do plano 06.
+  ALREADY_ACTIVE: 'A conversão já está em andamento.',
+  CONVERSION_BUSY: 'Já existe uma execução em andamento para esta conversão.',
+  OCR_MODEL_MISSING: 'O modelo de OCR não está instalado. Execute `ollama pull openbmb/minicpm-ocr1.0:f16`.',
+  OCR_MODEL_DEPRECATED: 'Este modelo de OCR foi descontinuado. Use `openbmb/minicpm-ocr1.0:f16`.',
+  LAYOUT_MODEL_MISSING: 'O modelo de layout não está instalado. Use `pdf2x models install-layout`.',
+  OCR_SERVICE_UNAVAILABLE: 'O serviço de OCR (Ollama) está indisponível. Inicie-o e tente novamente.',
+  ASSISTANT_MODEL_DEPRECATED: 'Este modelo do assistente foi descontinuado. Use `qwen3.5:9b-q4_K_M`.',
+  OUTPUT_ROOT_NOT_WRITABLE: 'A pasta de saída não tem permissão de escrita concedida.',
+  RULE_IN_PAST: 'Não é possível agendar no passado. Escolha um horário futuro.',
+  BUNDLE_TOO_LARGE: 'O pacote excede o limite de tamanho suportado.',
+  BUNDLE_BUSY: 'Já existe um pacote em geração. Aguarde a conclusão.',
+  BUNDLE_EMPTY: 'Nenhum dos itens selecionados pode ser incluído no pacote.',
+  UNKNOWN_EXPORT_OPTION: 'Opção de exportação desconhecida.',
+  ARTIFACT_QUARANTINED: 'O artefato foi reprovado na auditoria e não pode ser baixado.',
+  ARTIFACT_HASH_MISMATCH: 'O arquivo não corresponde ao hash registrado na auditoria.',
+  NOT_READY: 'O resultado ainda não está disponível.',
+  NO_FIELDS_DETECTED: 'Nenhum campo rotulado/valor foi detectado neste documento.',
+  UNSUPPORTED_FORMAT: 'Formato de exportação não suportado.',
+  TEXT_PLAN_MISSING: 'O plano textual desta execução não está disponível.',
 };
 
 /** A user-facing pt-BR message for any thrown value. */

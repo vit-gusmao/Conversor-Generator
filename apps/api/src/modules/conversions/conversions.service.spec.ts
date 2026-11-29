@@ -206,7 +206,7 @@ describe('ConversionsService', () => {
     const error = await captureApiErrorAsync(() => service.retry(user, created.conversion_id));
 
     expect(error.status).toBe(409);
-    expect(error.code).toBe('CONVERSION_BUSY');
+    expect(error.code).toBe('ALREADY_ACTIVE');
     expect(prisma.runs).toHaveLength(1);
   });
 
@@ -279,7 +279,7 @@ describe('ConversionsService', () => {
     expect(prisma.runs[0]['finishedAt']).toBeUndefined();
   });
 
-  it('maps a racing retry that claims the same attempt to CONVERSION_BUSY (A-22)', async () => {
+  it('maps a racing retry that claims the same attempt to ALREADY_ACTIVE (A-22, P6-D2/BE-05)', async () => {
     const created = await service.create(user, makeFile());
     prisma.conversions[0]['status'] = 'failed';
     const duplicate = Object.assign(new Error('Unique constraint failed'), { code: 'P2002' });
@@ -288,7 +288,7 @@ describe('ConversionsService', () => {
     const error = await captureApiErrorAsync(() => service.retry(user, created.conversion_id));
 
     expect(error.status).toBe(409);
-    expect(error.code).toBe('CONVERSION_BUSY');
+    expect(error.code).toBe('ALREADY_ACTIVE');
     expect(outbox.record).toHaveBeenCalledTimes(1);
   });
 

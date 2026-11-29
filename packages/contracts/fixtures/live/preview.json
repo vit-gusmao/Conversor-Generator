@@ -1,0 +1,36 @@
+{
+  "sheet": "RELATÓRIO DE FUNCIONÁRIO",
+  "headers": [
+    "Nome",
+    "Matrícula",
+    "Cargo",
+    "Cidade"
+  ],
+  "rows": [
+    [
+      {
+        "value": "João da Silva",
+        "type": "text",
+        "display": "João da Silva"
+      },
+      {
+        "value": "001245",
+        "type": "code",
+        "display": "001245"
+      },
+      {
+        "value": "Analista de Dados",
+        "type": "text",
+        "display": "Analista de Dados"
+      },
+      {
+        "value": "Belo Horizonte",
+        "type": "text",
+        "display": "Belo Horizonte"
+      }
+    ]
+  ],
+  "total_rows": 1,
+  "offset": 0,
+  "limit": 100
+}

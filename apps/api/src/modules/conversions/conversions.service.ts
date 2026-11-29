@@ -343,6 +343,9 @@ export class ConversionsService {
 
     const search = query.q?.trim();
     if (search) {
+      // P6-D2/BE-07: Prisma compiles `contains` to LIKE on SQLite, which is
+      // case-insensitive for ASCII — the same behaviour as the engine's
+      // `ilike`. (`mode: 'insensitive'` is rejected by the SQLite connector.)
       where.document = { filename: { contains: search } };
     }
 
@@ -457,7 +460,8 @@ export class ConversionsService {
     const status = statusOf(row);
 
     if (!isTerminal(status)) {
-      throw ApiError.conflict(ERROR_CODES.CONVERSION_BUSY, { status });
+      // P6-D2/BE-05: same code as the engine (unified retry contract).
+      throw ApiError.conflict(ERROR_CODES.ALREADY_ACTIVE, { status });
     }
 
     const progress = progressFloorForStatus('queued');
@@ -518,7 +522,8 @@ export class ConversionsService {
       });
     } catch (error) {
       if (isUniqueViolation(error)) {
-        throw ApiError.conflict(ERROR_CODES.CONVERSION_BUSY, { status });
+        // P6-D2/BE-05: same code as the engine (unified retry contract).
+        throw ApiError.conflict(ERROR_CODES.ALREADY_ACTIVE, { status });
       }
       throw error;
     }

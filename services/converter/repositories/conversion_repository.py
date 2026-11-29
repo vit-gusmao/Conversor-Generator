@@ -1013,8 +1013,41 @@ class ConversionRepository:
                 .order_by(PublicEventRow.sequence)
                 .limit(limit)
             ).scalars().all()
+            # P6-D2/BE-06: every event names its run. A run opens with a
+            # status event whose payload carries the attempt (the same rule
+            # the SSE ledger uses), so attribution survives resume cursors.
+            run_rows = session.execute(
+                select(Run.id, Run.attempt).where(Run.conversion_id == conversion_id).order_by(Run.attempt)
+            ).all()
+            attempts = {int(row.attempt): row.id for row in run_rows}
+            openings = session.execute(
+                select(PublicEventRow.sequence, PublicEventRow.payload_json)
+                .where(
+                    PublicEventRow.conversion_id == conversion_id,
+                    PublicEventRow.type == "status",
+                )
+                .order_by(PublicEventRow.sequence)
+            ).all()
+            open_seqs: list[int] = []
+            open_runs: list[str | None] = []
+            for seq, payload in openings:
+                attempt = payload.get("attempt") if isinstance(payload, dict) else None
+                if isinstance(attempt, int):
+                    open_seqs.append(int(seq))
+                    open_runs.append(attempts.get(attempt))
+            first_run = run_rows[0].id if run_rows else None
+
+            from bisect import bisect_right
+
+            def _run_of(sequence: int) -> str | None:
+                index = bisect_right(open_seqs, sequence) - 1
+                return first_run if index < 0 else open_runs[index]
+
             return [
                 {
+                    "event_id": f"{conversion_id}:{row.sequence}",
+                    "conversion_id": conversion_id,
+                    "run_id": _run_of(row.sequence),
                     "sequence": row.sequence,
                     "type": row.type,
                     "status": row.status,

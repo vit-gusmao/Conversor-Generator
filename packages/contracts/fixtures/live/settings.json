@@ -1,0 +1,38 @@
+{
+  "auth_mode": "optional",
+  "max_upload_bytes": 52428800,
+  "max_pages": null,
+  "runtime_mode": "standalone",
+  "ocr_enabled": false,
+  "ocr_engine": null,
+  "storage_backend": "local",
+  "retention": {
+    "pdf_days": 7,
+    "xlsx_days": 30,
+    "audit_days": 90
+  },
+  "engine_version": "1.0.0",
+  "capabilities": {
+    "ocr": false,
+    "tables": true,
+    "audit": true,
+    "preview": true,
+    "download": true,
+    "forms": true,
+    "sse": true,
+    "push_events": true,
+    "batch": true,
+    "resumable_upload": true,
+    "full_document": true,
+    "result_compact": true
+  },
+  "upload": {
+    "resumable": true,
+    "accepts_multiple": true,
+    "part_size_bytes": 8388608,
+    "max_part_bytes": 8388608,
+    "max_file_bytes": null,
+    "max_upload_bytes": 52428800,
+    "max_files_per_batch": null
+  }
+}
