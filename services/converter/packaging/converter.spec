@@ -36,7 +36,10 @@ hiddenimports = [
     "pypdf",
     "pdfplumber",
     "openpyxl",
-    "pypdfium2",
+    # Plano 01: render híbrido e layout no produto
+    "pymupdf",
+    "fitz",
+    "rapidfuzz",
     "PIL.Image",
     # Our dynamic submodules (capability probing imports them lazily)
     "ingestion.spreadsheet_input",
@@ -83,6 +86,17 @@ datas = [(str(WEB_DIST), "apps/web/dist")]
 
 # Rust-based crypto extension: keep its binaries next to the package.
 binaries = collect_dynamic_libs("cryptography")
+try:  # Plano 01: when ORT is installed, ship its provider DLLs
+    from PyInstaller.utils.hooks import collect_data_files as _cdf
+    binaries += collect_dynamic_libs("onnxruntime")
+    datas += _cdf("onnxruntime", include_py_files=False)
+except Exception:  # noqa: BLE001 - ORT may be absent (Python >= 3.15)
+    pass
+try:  # PyMuPDF ships font/pattern data files
+    from PyInstaller.utils.hooks import collect_data_files as _cdf2
+    datas += _cdf2("pymupdf")
+except Exception:  # noqa: BLE001
+    pass
 
 # Python 3.15 ships the `abi3t` compatibility shim (`python3t.dll`). Wheels built
 # for that ABI (cryptography 50) import it, so the frozen app must carry it.
@@ -106,7 +120,12 @@ else:
         file=sys.stderr,
     )
 
-excluded = ["tkinter", "matplotlib", "pytest", "IPython", "notebook"]
+excluded = [
+    "tkinter", "matplotlib", "pytest", "IPython", "notebook",
+    # Plano 01: torch/transformers/paddle ficam fora do instalador — o layout
+    # ONNX (onnxruntime) cobre o produto e o modelo é instalado sob demanda.
+    "torch", "transformers", "paddle",
+]
 
 a = Analysis(
     [str(ROOT / "desktop_entry.py")],

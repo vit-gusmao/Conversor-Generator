@@ -109,10 +109,6 @@ class Settings(BaseSettings):
     checkpoint_reuse_enabled: bool = Field(default=True, alias="CHECKPOINT_REUSE_ENABLED")
     #: Pages processed per checkpoint window. Affects fairness/latency only.
     converter_page_window: int = Field(default=25, alias="CONVERTER_PAGE_WINDOW")
-    #: Timeout of one OCR call, in seconds (a unit, not the whole document).
-    converter_ocr_call_timeout_seconds: int = Field(
-        default=300, alias="CONVERTER_OCR_CALL_TIMEOUT_SECONDS"
-    )
     converter_target_formats: str = Field(
         default="xlsx,txt,csv", alias="CONVERTER_TARGET_FORMATS"
     )
@@ -157,20 +153,44 @@ class Settings(BaseSettings):
     embedding_model: str = Field(default="nomic-embed-text", alias="EMBEDDING_MODEL")
     assistant_require_sources: bool = Field(default=True, alias="ASSISTANT_REQUIRE_SOURCES")
 
-    # -- ocr: GLM-OCR (VLM local via Ollama, GPU) ---------------------------
-    # The model runs 100% locally; Ollama
-    # offloads every layer to the GPU automatically when VRAM allows.
-    glmocr_enabled: bool = Field(default=True, alias="GLMOCR_ENABLED")
-    glmocr_host: str = Field(default="127.0.0.1", alias="GLMOCR_HOST")
-    glmocr_port: int = Field(default=11434, alias="GLMOCR_PORT")
-    glmocr_model: str = Field(default="glm-ocr:latest", alias="GLMOCR_MODEL")
-    glmocr_request_timeout: int = Field(default=300, alias="GLMOCR_REQUEST_TIMEOUT")
-    glmocr_num_ctx: int = Field(default=8192, alias="GLMOCR_NUM_CTX")
-    glmocr_num_predict: int = Field(default=4096, alias="GLMOCR_NUM_PREDICT")
-    glmocr_keep_alive: str = Field(default="30m", alias="GLMOCR_KEEP_ALIVE")
-    glmocr_num_gpu: int | None = Field(default=None, alias="GLMOCR_NUM_GPU")
-    glmocr_confidence: float = Field(default=0.90, alias="GLMOCR_CONFIDENCE")
-    glmocr_probe_cache_seconds: int = Field(default=60, alias="GLMOCR_PROBE_CACHE_SECONDS")
+    # -- OCR: MiniCPM-OCR via Ollama (visão, GPU) ---------------------------
+    # O modelo híbrido obrigatório (plano 01). O validador rejeita os
+    # modelos descontinuados (glm-ocr*, gemma*) com OCR_MODEL_DEPRECATED.
+    ocr_vlm_model: str = Field(default="openbmb/minicpm-ocr1.0:f16", alias="OCR_VLM_MODEL")
+    ocr_vlm_host: str = Field(default="127.0.0.1", alias="OCR_VLM_HOST")
+    ocr_vlm_port: int = Field(default=11434, alias="OCR_VLM_PORT")
+    ocr_vlm_timeout_seconds: int = Field(default=300, alias="OCR_VLM_TIMEOUT_SECONDS")
+    ocr_vlm_num_ctx: int = Field(default=8192, alias="OCR_VLM_NUM_CTX")
+    ocr_vlm_num_predict: int = Field(default=4096, alias="OCR_VLM_NUM_PREDICT")
+    ocr_vlm_keep_alive: str = Field(default="30m", alias="OCR_VLM_KEEP_ALIVE")
+    ocr_vlm_num_gpu: int | None = Field(default=None, alias="OCR_VLM_NUM_GPU")
+    ocr_vlm_max_concurrent: int = Field(default=1, alias="OCR_VLM_MAX_CONCURRENT")
+    #: P6-D4: clients determinísticos para testes/e2e; recusado no build empacotado.
+    ollama_fake: bool = Field(default=False, alias="OLLAMA_FAKE")
+
+    # -- layout: PP-DocLayoutV3 --------------------------------------------
+    layout_model_dir: str = Field(default="", alias="LAYOUT_MODEL_DIR")
+    layout_score_threshold: float = Field(default=0.45, alias="LAYOUT_SCORE_THRESHOLD")
+    layout_base_dpi: int = Field(default=144, alias="LAYOUT_BASE_DPI")
+    #: auto = ORT → transformers → erro explícito (ajuste D-A1 registrado no
+    #: RELATORIO-EXECUCAO: onnxruntime não tem wheels para Python 3.15 nesta
+    #: máquina, então o produto usa TransformersLayoutDetector via torch CPU).
+    layout_backend: str = Field(default="auto", alias="LAYOUT_BACKEND")
+
+    # -- hybrid pipeline (plano 01) ----------------------------------------
+    hybrid_strict: bool = Field(default=True, alias="HYBRID_STRICT")
+    hybrid_target_xheight_px: float = Field(default=28.0, alias="HYBRID_TARGET_XHEIGHT_PX")
+    hybrid_min_dpi: int = Field(default=150, alias="HYBRID_MIN_DPI")
+    hybrid_max_dpi: int = Field(default=600, alias="HYBRID_MAX_DPI")
+    hybrid_max_crop_side: int = Field(default=1792, alias="HYBRID_MAX_CROP_SIDE")
+    hybrid_max_crop_pixels: int = Field(default=3_200_000, alias="HYBRID_MAX_CROP_PIXELS")
+    hybrid_tile_overlap: float = Field(default=0.12, alias="HYBRID_TILE_OVERLAP")
+    hybrid_agree_ratio: float = Field(default=0.92, alias="HYBRID_AGREE_RATIO")
+    hybrid_mixed_ratio: float = Field(default=0.60, alias="HYBRID_MIXED_RATIO")
+    hybrid_min_image_px: int = Field(default=24, alias="HYBRID_MIN_IMAGE_PX")
+    hybrid_min_image_area_ratio: float = Field(default=0.005, alias="HYBRID_MIN_IMAGE_AREA_RATIO")
+    hybrid_cache_max_mb: int = Field(default=2048, alias="HYBRID_CACHE_MAX_MB")
+    hybrid_save_crops: bool = Field(default=False, alias="HYBRID_SAVE_CROPS")
 
     # -- security ----------------------------------------------------------
     converter_internal_token: str = Field(
@@ -198,6 +218,40 @@ class Settings(BaseSettings):
     #: Deprecated page ceiling (see `converter_max_pages`).
     upload_max_pages: int | None = Field(default=None, alias="UPLOAD_MAX_PAGES")
 
+    @field_validator("ocr_vlm_model")
+    @classmethod
+    def _reject_deprecated_ocr(cls, v: str) -> str:
+        # Plano 01/D1: modelos descontinuados não têm alias nem compatibilidade.
+        import re
+
+        if re.search(r"(glm-ocr|gemma)", v or "", flags=re.IGNORECASE):
+            raise ValueError(
+                "OCR_MODEL_DEPRECATED: modelo de OCR descontinuado; "
+                "use 'openbmb/minicpm-ocr1.0:f16'"
+            )
+        return v
+
+    @field_validator("layout_model_dir", mode="before")
+    @classmethod
+    def _default_layout_dir(cls, v: str | None) -> str:
+        if v:
+            return v
+        return ""  # resolved lazily via layout_model_dir_resolved
+
+    @property
+    def layout_model_dir_resolved(self) -> Path:
+        if self.layout_model_dir:
+            return Path(self.layout_model_dir)
+        return self.data_dir / "models" / "layout" / "pp-doclayoutv3"
+
+    @field_validator("layout_backend")
+    @classmethod
+    def _layout_backend(cls, v: str) -> str:
+        v = (v or "auto").lower()
+        if v not in {"auto", "onnx", "transformers", "fake"}:
+            raise ValueError("LAYOUT_BACKEND must be auto|onnx|transformers|fake")
+        return v
+
     @field_validator("runtime_mode")
     @classmethod
     def _mode(cls, v: str) -> str:
@@ -215,8 +269,8 @@ class Settings(BaseSettings):
         return v
 
     @property
-    def glmocr_base_url(self) -> str:
-        return f"http://{self.glmocr_host}:{self.glmocr_port}"
+    def ocr_vlm_base_url(self) -> str:
+        return f"http://{self.ocr_vlm_host}:{self.ocr_vlm_port}"
 
     @property
     def assistant_base_url(self) -> str:

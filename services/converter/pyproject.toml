@@ -17,7 +17,12 @@ dependencies = [
   "httpx>=0.27",
   "pypdf>=4.2",
   "pdfplumber>=0.11",
-  "pypdfium2>=4.30",
+  # Plano 01 (OCR híbrido obrigatório): PyMuPDF renderiza páginas/recortes,
+  # rapidfuzz alinha OCR↔nativo e onnxruntime roda o layout no produto
+  # (sem wheels para Python 3.15 — o backend transformers assume nesses casos).
+  "pymupdf>=1.24,<2",
+  "rapidfuzz>=3.6",
+  "onnxruntime>=1.18 ; python_version < '3.15'",
   "openpyxl>=3.1",
   "Pillow>=10.3",
   "numpy>=1.26",
@@ -32,11 +37,13 @@ ocr = [
   "pytesseract>=0.3.10",
   "rapidocr-onnxruntime>=1.3 ; python_version < '3.15'",
 ]
-# Optional: the official GLM-OCR SDK pipeline (PP-DocLayout-V3 layout detection,
-# region cropping, HTML/Markdown formatting).  NOT required by this converter,
-# which talks to Ollama directly and builds its own deterministic geometry.
-# NOTE: `glmocr` depends on PyMuPDF (AGPL) — review the licence before enabling.
-glmocr-sdk = ["glmocr>=0.1.5"]
+# Optional: transformers+torch exportam/validam o ONNX do PP-DocLayoutV3 e
+# servem de backend de layout quando onnxruntime não cobre o Python (3.15).
+layout-dev = [
+  "transformers>=5.0",
+  "torch>=2.5",
+  "onnx>=1.16",
+]
 queue = ["celery>=5.4", "redis>=5.0"]
 s3 = ["boto3>=1.34"]
 postgres = ["psycopg[binary]>=3.1"]
