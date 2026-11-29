@@ -1141,7 +1141,9 @@ class ConversionService:
         if run_id:
             self.queue.cancel(run_id)
             self.repo.cancel_run(run_id)
-        return {"conversion_id": conversion_id, "status": "cancelled", "message": "Cancelamento solicitado."}
+        # P6-A4/BE-04: the response is the full detail, so a client may cache
+        # it directly (a partial body crashes pages that read conversion.run).
+        return self.get(owner_id=owner_id, conversion_id=conversion_id)
 
     def delete(self, *, owner_id: str, conversion_id: str) -> None:
         session = get_session_factory()()

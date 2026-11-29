@@ -169,8 +169,12 @@ export function useCancelConversion(id: string | null | undefined) {
   const queryClient = useQueryClient();
   return useMutation<Conversion, unknown, void>({
     mutationFn: () => cancelConversion(id as string),
-    onSuccess: (conversion) => {
-      queryClient.setQueryData(queryKeys.conversions.detail(id ?? ''), conversion);
+    // P6-A4/UI-04: never cache the response blindly — the detail is refetched,
+    // so the page always renders a complete conversion (with `run`).
+    onSuccess: () => {
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.conversions.detail(id ?? ''),
+      });
       void queryClient.invalidateQueries({ queryKey: queryKeys.conversions.all });
     },
   });

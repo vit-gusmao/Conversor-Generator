@@ -251,6 +251,30 @@ def test_cancel_is_visible_in_the_public_conversion(api_client, pdf_paths):
         assert final["quality"] == "failed"
 
 
+def test_cancel_returns_the_full_conversion_detail(api_client, pdf_paths):
+    """P6-A4/BE-04: the cancel response is the complete detail, so the client
+    can cache it without crashing on a missing ``run``."""
+    device = "dev_cancel_detail"
+    created = upload(api_client, pdf_paths["mixed_report"], device)
+    assert created.status_code == 202
+    conversion_id = created.json()["conversion_id"]
+
+    cancelled = api_client.post(
+        f"/api/v1/conversions/{conversion_id}/cancel", headers={"x-device-id": device}
+    )
+    # The inline queue may finish before the cancel arrives; the 409 path is
+    # already covered above, so only the 202 response carries the detail.
+    if cancelled.status_code == 409:
+        return
+    assert cancelled.status_code == 202, cancelled.text
+    body = cancelled.json()
+    # The full detail shape: the page reads conversion.run.run_id directly.
+    assert body["conversion_id"] == conversion_id
+    assert body["document"]["filename"] == "mixed_report.pdf"
+    assert isinstance(body["run"].get("run_id"), str) and body["run"]["run_id"]
+    assert body["status"] in {"cancelled", "received", "queued", "processing"}
+
+
 def test_cell_evidence_endpoint_resolves_sheet_qualified_id(api_client, pdf_paths):
     device = "dev_cell"
     created = upload(api_client, pdf_paths["simple_field"], device)

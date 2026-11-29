@@ -551,12 +551,10 @@ export class ConversionsService {
     if (row.activeRunId) {
       const confirmed = await this.confirmEngineCancel(row.activeRunId);
       if (!confirmed) {
-        return {
-          conversion_id: row.id,
-          status: statusOf(row),
-          message: 'O motor não confirmou o cancelamento; a conversão segue seu curso.',
-          links: linksFor(row.id),
-        };
+        // P6-A4/BE-04: the response is always the full detail, so a client may
+        // cache it directly (a partial body crashes pages that read run.run_id).
+        const refreshed = await this.findOwned(id, user);
+        return toConversionDetail(refreshed);
       }
       await this.prisma.conversionRun.updateMany({
         where: { id: row.activeRunId },
@@ -585,12 +583,8 @@ export class ConversionsService {
       this.logger.warn(`Falha ao atualizar o lote após cancelar ${row.id}: ${String(error)}`);
     }
 
-    return {
-      conversion_id: row.id,
-      status: 'cancelled',
-      message: 'Cancelamento solicitado.',
-      links: linksFor(row.id),
-    };
+    const refreshed = await this.findOwned(id, user);
+    return toConversionDetail(refreshed);
   }
 
   /**

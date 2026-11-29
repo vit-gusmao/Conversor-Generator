@@ -254,8 +254,9 @@ describe('ConversionsService', () => {
 
     const response = await service.cancel(user, created.conversion_id);
 
+    // P6-A4/BE-04: the response is the full conversion detail (no message field).
     expect(response.status).toBe('queued');
-    expect(response.message).toContain('não confirmou');
+    expect(response.conversion_id).toBe(created.conversion_id);
     expect(converter.status).toHaveBeenCalledWith(prisma.runs[0]['id']);
     expect(prisma.conversions[0]['status']).toBe('queued');
     expect(prisma.runs[0]['finishedAt']).toBeUndefined();

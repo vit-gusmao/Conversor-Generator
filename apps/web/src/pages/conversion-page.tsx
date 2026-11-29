@@ -71,7 +71,7 @@ export function ConversionPage() {
 
   const conversion = conversionQuery.data;
   // A retry creates a new run: remount to start a fresh event stream.
-  return <LiveConversion key={conversion.run.run_id} conversion={conversion} />;
+  return <LiveConversion key={conversion.run?.run_id ?? 'no-run'} conversion={conversion} />;
 }
 
 function LiveConversion({ conversion }: { conversion: Conversion }) {
@@ -82,7 +82,7 @@ function LiveConversion({ conversion }: { conversion: Conversion }) {
   const conversionUrl = `/conversions/${conversion.conversion_id}`;
   const active = !isTerminal(conversion.status);
 
-  const currentRunId = conversion.run.run_id;
+  const currentRunId = conversion.run?.run_id ?? '';
   const stream = useConversionEvents(conversion.conversion_id, {
     enabled: active,
     runId: currentRunId,
@@ -112,9 +112,11 @@ function LiveConversion({ conversion }: { conversion: Conversion }) {
   const percent = overallProgress({ status, progress: reportedProgress }) * 100;
   const success = isSuccessful(status);
 
-  const startedAt = conversion.run.started_at ?? conversion.created_at;
+  const startedAt = conversion.run?.started_at ?? conversion.created_at;
   const finishedAt =
-    isTerminal(status) ? (conversion.run.finished_at ?? conversion.updated_at) : conversion.run.finished_at;
+    isTerminal(status)
+      ? (conversion.run?.finished_at ?? conversion.updated_at)
+      : conversion.run?.finished_at ?? null;
   const elapsed = useElapsed(startedAt, finishedAt);
 
   const cancelMutation = useCancelConversion(conversion.conversion_id);
@@ -251,8 +253,8 @@ function LiveConversion({ conversion }: { conversion: Conversion }) {
                 <span>
                   {stageIndex >= 0 ? `Etapa ${Math.min(stageIndex + 1, 8)} de 8` : 'Pipeline finalizado'}
                 </span>
-                {conversion.run.attempt > 1 ? (
-                  <span>Tentativa {conversion.run.attempt}</span>
+                {(conversion.run?.attempt ?? 1) > 1 ? (
+                  <span>Tentativa {conversion.run?.attempt ?? 1}</span>
                 ) : null}
                 {indeterminate && active ? <span>Duração estimada indisponível nesta etapa</span> : null}
               </div>
@@ -333,7 +335,7 @@ function LiveConversion({ conversion }: { conversion: Conversion }) {
                 </div>
                 <div className="flex items-center justify-between gap-3">
                   <dt className="text-muted-2">Run</dt>
-                  <dd className="font-mono text-foreground/80">{conversion.run.run_id.slice(0, 8)}…</dd>
+                  <dd className="font-mono text-foreground/80">{conversion.run?.run_id ? `${conversion.run.run_id.slice(0, 8)}…` : '—'}</dd>
                 </div>
                 <div className="flex items-center justify-between gap-3">
                   <dt className="text-muted-2">Páginas processadas</dt>
