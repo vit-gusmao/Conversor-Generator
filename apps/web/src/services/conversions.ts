@@ -118,7 +118,7 @@ export async function listExports(id: string): Promise<{ items: ConversionArtifa
 
 export async function createExport(
   id: string,
-  format: 'txt' | 'csv',
+  format: 'txt' | 'csv' | 'xlsx' | 'fields_xlsx' | 'fields_csv',
   options: Record<string, unknown> = {},
 ): Promise<ConversionArtifact> {
   return apiFetch<ConversionArtifact>(`/conversions/${encodeURIComponent(id)}/exports`, {

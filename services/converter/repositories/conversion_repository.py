@@ -19,6 +19,7 @@ import gzip
 import hashlib
 import json
 import re
+import unicodedata
 import uuid
 from datetime import UTC, datetime
 from typing import Any, Iterable
@@ -470,8 +471,11 @@ class ConversionRepository:
                         )
                     )
 
-            for record in ir.records:
+            for order, record in enumerate(ir.records):
                 for field in record.fields:
+                    # P2-T2/D5: the field spreadsheet reads these back, so the
+                    # normalization happens at persist time (never re-derived).
+                    normalized = normalize_value(field.value)
                     session.add(
                         ExtractedFieldRow(
                             run_id=run_id,
@@ -479,7 +483,7 @@ class ConversionRepository:
                             page_number=field.page_number,
                             label=field.label[:255],
                             value=field.value[:20000],
-                            value_type="text",
+                            value_type=normalized.value_type if normalized.confidence >= 0.9 else "text",
                             confidence=field.confidence,
                             separator=field.separator,
                             x0=field.bbox.x0,
@@ -488,6 +492,19 @@ class ConversionRepository:
                             y1=field.bbox.y1,
                             section=(record.section or "")[:255] or None,
                             element_ids_json=field.element_ids,
+                            label_bbox_json=list(field.label_bbox.as_list()) if hasattr(field.label_bbox, "as_list") else [
+                                field.label_bbox.x0, field.label_bbox.y0, field.label_bbox.x1, field.label_bbox.y1
+                            ],
+                            value_bbox_json=[
+                                field.value_bbox.x0, field.value_bbox.y0, field.value_bbox.x1, field.value_bbox.y1
+                            ],
+                            normalized_key=_normalized_field_key(field.label),
+                            normalized_value=normalized.display or None,
+                            number_format=normalized.number_format if normalized.confidence >= 0.9 else None,
+                            reason_codes_json=list(field.reason_codes),
+                            multiline=field.multiline,
+                            line_index=field.line_index,
+                            record_order=order,
                         )
                     )
 
@@ -983,6 +1000,54 @@ class ConversionRepository:
         with self._session() as session:
             run = session.get(Run, run_id)
             return _run_dict(run) if run else None
+
+    @staticmethod
+    def _fields_query(session, run_id: str):
+        return (
+            session.execute(
+                select(ExtractedFieldRow)
+                .where(ExtractedFieldRow.run_id == run_id)
+                .order_by(
+                    ExtractedFieldRow.page_number,
+                    ExtractedFieldRow.record_order,
+                    ExtractedFieldRow.line_index,
+                    ExtractedFieldRow.id,
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+    def fields_for_run(self, run_id: str) -> list[dict[str, Any]]:
+        """Persisted fields of a run, ordered for the spreadsheets (P2-T2/D4).
+
+        The exports read THIS, never the in-memory IR, so regenerating with
+        different options works at any time.
+        """
+        with self._session() as session:
+            return [
+                {
+                    "record_id": row.record_id,
+                    "page_number": row.page_number,
+                    "label": row.label,
+                    "value": row.value,
+                    "value_type": row.value_type,
+                    "confidence": row.confidence,
+                    "separator": row.separator,
+                    "bbox": [row.x0, row.y0, row.x1, row.y1],
+                    "label_bbox": list(row.label_bbox_json or []),
+                    "value_bbox": list(row.value_bbox_json or []),
+                    "normalized_key": row.normalized_key,
+                    "normalized_value": row.normalized_value,
+                    "number_format": row.number_format,
+                    "reason_codes": list(row.reason_codes_json or []),
+                    "multiline": bool(row.multiline),
+                    "line_index": row.line_index,
+                    "record_order": row.record_order,
+                    "section": row.section,
+                }
+                for row in self._fields_query(session, run_id)
+            ]
 
     def document_name_for_conversion(self, conversion_id: str) -> str | None:
         """Filename of the document behind a conversion (P6-D1/BE-09)."""
@@ -2190,3 +2255,28 @@ def _verify_chain(events: Iterable[AuditEventRow]) -> bool:
 
 
 __all__ = ["ConversionRepository", "RunProgressSink", "new_id"]
+
+
+def _normalized_field_key(label: str) -> str:
+    """Accent-free, casefolded, colon-less, space-collapsed label key (D5).
+
+    "Endereço:" and "ENDERECO" group into the same spreadsheet column.
+    """
+    decomposed = unicodedata.normalize("NFKD", label or "")
+    stripped = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    key = " ".join(stripped.casefold().replace(":", " ").split())
+    return key[:255]
+
+
+def normalize_value(value: str):
+    """Typed normalization for a field value (D2: number/date/currency at
+    confidence ≥ 0.9; CPF/CNPJ/CEP/phone always text)."""
+    from engine.normalization.normalizer import normalize
+
+    text = (value or "").strip()
+    # Identity-ish values must never become numbers (leading zeros, formatting).
+    import re as _re
+
+    if _re.fullmatch(r"[\d.\s,/-]{8,}", text):
+        return normalize(text, header="code")
+    return normalize(text)

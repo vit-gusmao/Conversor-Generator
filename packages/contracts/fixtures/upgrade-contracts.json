@@ -1,5 +1,5 @@
 {
-  "comment": "Shared conversion-options fixtures for the upgrade plan (T1). Loaded by services/converter/tests/test_upgrade_contracts.py and apps/api/src/modules/conversions/options.spec.ts. Both implementations must accept and reject exactly the same cases. `expected_error` carries per-language codes when the historical codes diverge (image/xlsx: TS INCOMPATIBLE_OUTPUT_FORMAT, Python UNSUPPORTED_TARGET).",
+  "comment": "Shared conversion-options fixtures for the upgrade plan (T1). Loaded by services/converter/tests/test_upgrade_contracts.py and apps/api/src/modules/conversions/options.spec.ts. Both implementations must accept and reject exactly the same cases. `expected_error` carries per-language codes when the historical codes diverge (image/xlsx: TS INCOMPATIBLE_OUTPUT_FORMAT, Python UNSUPPORTED_TARGET). Plano 02: `fields_xlsx`/`fields_csv` entram no enum target_formats.",
   "cases": [
     {
       "id": "v2_pdf_unchanged",
@@ -375,6 +375,54 @@
       "expected_error": {
         "ts": "INVALID_OPTION",
         "py": "INVALID_OPTION"
+      }
+    },
+    {
+      "id": "v2_fields_formats_accepted",
+      "kind": "pdf",
+      "input": {
+        "schema_version": 2,
+        "target_formats": [
+          "fields_xlsx",
+          "fields_csv",
+          "xlsx",
+          "txt"
+        ],
+        "ocr": {
+          "enabled": true
+        },
+        "text": {},
+        "csv": {}
+      },
+      "expected": {
+        "schema_version": 2,
+        "target_formats": [
+          "fields_csv",
+          "fields_xlsx",
+          "txt",
+          "xlsx"
+        ],
+        "ocr": {
+          "enabled": true,
+          "languages": [
+            "por",
+            "eng"
+          ],
+          "dpi": null,
+          "strategy": "auto"
+        },
+        "text": {
+          "newline": "lf",
+          "page_separator": "form_feed",
+          "include_table_text": true
+        },
+        "csv": {
+          "profile": "interoperable",
+          "delimiter": null,
+          "formula_policy": "safe",
+          "table_ids": null,
+          "value_mode": "original"
+        }
       }
     }
   ]

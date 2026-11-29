@@ -205,6 +205,17 @@ class ExtractedFieldRow(Base):
     y1 = Column(Float, nullable=False, default=0)
     section = Column(String(255), nullable=True)
     element_ids_json = Column(JSON, nullable=False, default=list)
+    # P2-T2/D5: field spreadsheet support (separate bboxes, normalization,
+    # grouping). `_ensure_additive_columns` recreates these on packaged boots.
+    label_bbox_json = Column(JSON, nullable=True)
+    value_bbox_json = Column(JSON, nullable=True)
+    normalized_key = Column(String(255), nullable=True, index=True)
+    normalized_value = Column(Text, nullable=True)
+    number_format = Column(String(32), nullable=True)
+    reason_codes_json = Column(JSON, nullable=True)
+    multiline = Column(Boolean, nullable=False, default=False)
+    line_index = Column(Integer, nullable=False, default=0)
+    record_order = Column(Integer, nullable=False, default=0)
 
 
 class ExtractedTableRow(Base):

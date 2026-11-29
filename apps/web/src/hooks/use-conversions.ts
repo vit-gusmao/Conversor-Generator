@@ -151,7 +151,7 @@ export function useExports(id: string | null | undefined, enabled = true) {
 
 export function useCreateExport(id: string | null | undefined) {
   const queryClient = useQueryClient();
-  return useMutation<ConversionArtifact, unknown, { format: 'txt' | 'csv'; options?: Record<string, unknown> }>({
+  return useMutation<ConversionArtifact, unknown, { format: 'txt' | 'csv' | 'xlsx' | 'fields_xlsx' | 'fields_csv'; options?: Record<string, unknown> }>({
     mutationFn: ({ format, options }) => createExport(id as string, format, options),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['exports', id ?? ''] });

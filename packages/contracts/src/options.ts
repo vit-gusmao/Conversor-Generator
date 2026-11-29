@@ -15,7 +15,10 @@
 
 import { z } from 'zod';
 
-export const OUTPUT_FORMATS = ['xlsx', 'txt', 'csv'] as const;
+export const // Plano 02/D1: `fields_xlsx`/`fields_csv` são os formatos de campos
+// ("Nome: José da Silva" → coluna Nome). Os formatos de tabela continuam
+// existindo; a UI oferece ambos com rótulos explícitos.
+OUTPUT_FORMATS = ['xlsx', 'txt', 'csv', 'fields_xlsx', 'fields_csv'] as const;
 export type OutputFormat = (typeof OUTPUT_FORMATS)[number];
 
 export const OCR_STRATEGIES = ['auto', 'native', 'ocr', 'hybrid'] as const;
