@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ArrowRight, ShieldCheck } from 'lucide-react';
+import { ArrowRight, Loader2, ShieldCheck } from 'lucide-react';
 
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -13,8 +13,10 @@ import { SheetPreview } from '@/components/sheet-preview';
 import { SheetSelector, type SheetCatalog } from '@/components/sheet-selector';
 import { ResultActions } from '@/components/result-actions';
 import { ResultSummaryLine } from '@/components/result-summary';
+import { isTerminal } from '@pdf2x/contracts';
+
 import { useConversion } from '@/hooks/use-conversions';
-import { useResultOverview, useSheets } from '@/hooks/use-results';
+import { useResultOverview, useSheetPages, useSheets } from '@/hooks/use-results';
 import { useEnsureSession } from '@/hooks/use-session';
 import { explainError } from '@/lib/errors';
 import { formatBytes } from '@/lib/format';
@@ -38,16 +40,21 @@ export function ResultPage() {
 
   const overview = overviewQuery.data;
   const conversion = conversionQuery.data;
-  const sheetsQuery = useSheets(id, { limit: 50 });
+  const sheetsQuery = useSheets(id, { limit: 50 }, Boolean(overview));
   const sheets = sheetsQuery.data?.items ?? [];
+  // P6-A5/UI-13: the source pages shown in the caption come from the real
+  // per-sheet provenance endpoint, not from an invented empty list.
+  const activeSheetKnown = Boolean(overview && activeSheet);
+  const sheetPagesQuery = useSheetPages(id, activeSheet, null, activeSheetKnown);
+  const realSourcePages = sheetPagesQuery.data?.pages ?? [];
   // `SheetPreview` only needs name/kind/rows/columns to draw its caption; the
-  // page list lives behind the paginated provenance endpoint.
+  // full page list lives behind the paginated provenance endpoint.
   const previewSheets = sheets.map((sheet) => ({
     name: sheet.name,
     kind: sheet.kind,
     rows: sheet.rows,
     columns: sheet.columns,
-    source_pages: [] as number[],
+    source_pages: sheet.name === activeSheet ? realSourcePages : [],
     table_id: sheet.table_id,
   }));
 
@@ -79,6 +86,45 @@ export function ResultPage() {
     conversion?.status === 'cancelled' ||
     overview?.status === 'failed' ||
     overview?.status === 'cancelled';
+  // P6-A5/D3: an explicit processing state. While the conversion has not
+  // reached a terminal status the result page polls (useResultOverview) and
+  // never renders the "text only" copy or a stale preview.
+  const processing =
+    conversionQuery.isPending ||
+    (conversion !== undefined && !isTerminal(conversion.status)) ||
+    (overviewQuery.isPending && !overview);
+
+  if (processing) {
+    return (
+      <div className="space-y-4">
+        <PageHeader
+          backTo={{ to: `/conversions/${id}`, label: 'Processamento' }}
+          eyebrow="Resultado"
+          title={conversion?.document.filename ?? `Conversão ${id}`}
+        />
+        <Card>
+          <CardContent className="flex flex-wrap items-center gap-3 p-4 pt-4 sm:p-4">
+            <Loader2
+              className="size-5 animate-spin motion-reduce:animate-none text-accent"
+              aria-hidden="true"
+            />
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-medium text-foreground">Processando documento…</p>
+              <p className="text-xs text-muted-2">
+                A tela atualiza sozinha assim que o arquivo ficar pronto.
+              </p>
+            </div>
+            <Button asChild variant="secondary">
+              <Link to={`/conversions/${id}`}>
+                <ArrowRight aria-hidden="true" />
+                Ver processamento
+              </Link>
+            </Button>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
 
   if (overviewQuery.isPending) {
     return <LoadingBlock label="Carregando resultado" />;
@@ -143,7 +189,8 @@ export function ResultPage() {
     );
   }
 
-  const filename = conversion?.document.filename ?? 'documento.pdf';
+  // UI-14: no silent "documento.pdf" fallback — the id-based name is explicit.
+  const filename = conversion?.document.filename ?? `conversao-${id}`;
   const quarantined = overview.publication_status === 'quarantined';
 
   return (

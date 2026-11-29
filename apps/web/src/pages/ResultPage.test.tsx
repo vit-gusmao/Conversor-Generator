@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { Conversion, ResultOverview, SheetPage } from '@pdf2x/contracts';
+import { ApiError } from '@/lib/api';
 
 import type { ConversionArtifact } from '@/services/conversions';
 import { ResultPage } from '@/pages/result-page';
@@ -39,7 +40,7 @@ import {
   getPreview,
   listExports,
 } from '@/services/conversions';
-import { getResultOverview, listSheets } from '@/services/results';
+import { getSheetPages, getResultOverview, listSheets } from '@/services/results';
 
 const OVERVIEW: ResultOverview = {
   conversion_id: 'conv-1',
@@ -278,10 +279,69 @@ describe('ResultPage', () => {
     renderPage();
 
     const select = await screen.findByRole('combobox', { name: /aba exibida/i });
-    const options = Array.from(select.querySelectorAll('option'));
-    await waitFor(() => expect(options.length).toBe(50));
+    await waitFor(() => expect(select.querySelectorAll('option').length).toBe(50));
     // 1.000 sheets exist, but only the requested page is mounted.
-    expect(options.length).toBeLessThan(100);
+    expect(select.querySelectorAll('option').length).toBeLessThan(100);
     expect(screen.getByRole('button', { name: /^mais$/i })).toBeInTheDocument();
+  });
+
+  // P6-A5/D3: explicit result states.
+
+  it('shows a processing state and does not invent text-only copy (UI-05)', async () => {
+    vi.mocked(getConversion).mockResolvedValue({
+      ...CONVERSION,
+      status: 'extracting',
+      progress: 0.4,
+    } as typeof CONVERSION);
+    vi.mocked(getResultOverview).mockRejectedValue(
+      new ApiError({ code: 'NOT_FOUND', message: 'not found', status: 404 }),
+    );
+
+    renderPage();
+
+    expect(await screen.findByText(/processando/i)).toBeInTheDocument();
+    expect(screen.queryByText(/entregue apenas como texto/i)).not.toBeInTheDocument();
+  });
+
+  it('a failed conversion without overview shows the failure state', async () => {
+    vi.mocked(getConversion).mockResolvedValue({
+      ...CONVERSION,
+      status: 'failed',
+      error: { code: 'OCR_MODEL_MISSING', message: 'Modelo ausente', detail: null, retryable: true },
+    } as typeof CONVERSION);
+    vi.mocked(getResultOverview).mockRejectedValue(
+      new ApiError({ code: 'NOT_FOUND', message: 'not found', status: 404 }),
+    );
+
+    renderPage();
+
+    expect(await screen.findByText(/não gerou um arquivo/i)).toBeInTheDocument();
+    expect(await screen.findByText(/OCR_MODEL_MISSING/i)).toBeInTheDocument();
+  });
+
+  it('source pages come from the real sheet endpoint (UI-13)', async () => {
+    vi.mocked(getSheetPages).mockResolvedValue({
+      sheet_id: 'sheet_000',
+      pages: [1, 2, 3],
+      next_cursor: null,
+      total: 3,
+    });
+
+    renderPage();
+
+    expect(await screen.findByText(/páginas de origem: 1, 2, 3/i)).toBeInTheDocument();
+  });
+
+  it('the download name never falls back to documento.pdf (UI-14)', async () => {
+    vi.mocked(getConversion).mockRejectedValue(
+      new ApiError({ code: 'NOT_FOUND', message: 'boom', status: 404 }),
+    );
+
+    renderPage();
+
+    await screen.findByRole('button', { name: /baixar/i });
+    expect(screen.queryByText(/^documento\.pdf$/)).not.toBeInTheDocument();
+    // The fallback name derives from the conversion id, visibly.
+    expect(screen.getByText(/conv-1/)).toBeInTheDocument();
   });
 });

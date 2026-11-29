@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import type { ResultOverview, SheetPage, SheetSourcePages } from '@pdf2x/contracts';
 
 import { isApiError } from '@/lib/api';
+import { isTerminal } from '@pdf2x/contracts';
 import { STALE_TIME, queryKeys } from '@/lib/query-keys';
 import { getResultOverview, getSheetPages, listSheets } from '@/services/results';
 
@@ -18,6 +19,14 @@ export function useResultOverview(id: string | null | undefined) {
     enabled: Boolean(id),
     staleTime: STALE_TIME.result,
     retry: shouldRetry,
+    // P6-A5/D3: while the run is not terminal (or the overview has not
+    // appeared yet) poll gently; the SSE stream on the processing page stays
+    // the primary transport.
+    refetchInterval: (query) => {
+      const status = query.state.data?.status;
+      if (status && isTerminal(status)) return false;
+      return 2000;
+    },
   });
 }
 
@@ -25,6 +34,7 @@ export function useResultOverview(id: string | null | undefined) {
 export function useSheets(
   id: string | null | undefined,
   filters: { q?: string | null; cursor?: string | null; limit?: number } = {},
+  enabled = true,
 ) {
   const params = {
     q: filters.q?.trim() ? filters.q.trim() : null,
@@ -34,7 +44,7 @@ export function useSheets(
   return useQuery<SheetPage>({
     queryKey: queryKeys.sheets(id ?? '', params),
     queryFn: () => listSheets(id as string, params),
-    enabled: Boolean(id),
+    enabled: Boolean(id) && enabled,
     staleTime: STALE_TIME.result,
     retry: shouldRetry,
   });
