@@ -984,6 +984,17 @@ class ConversionRepository:
             run = session.get(Run, run_id)
             return _run_dict(run) if run else None
 
+    def document_name_for_conversion(self, conversion_id: str) -> str | None:
+        """Filename of the document behind a conversion (P6-D1/BE-09)."""
+        with self._session() as session:
+            row = session.execute(
+                select(PublicDocumentRow.filename)
+                .select_from(PublicConversionRow)
+                .join(PublicDocumentRow, PublicDocumentRow.id == PublicConversionRow.document_id)
+                .where(PublicConversionRow.id == conversion_id)
+            ).first()
+            return str(row[0]) if row and row[0] else None
+
     def get_run_by_conversion(self, conversion_id: str) -> dict[str, Any] | None:
         with self._session() as session:
             run = session.execute(

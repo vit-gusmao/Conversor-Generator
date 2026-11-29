@@ -41,6 +41,9 @@ export const ERROR_CODES = {
   QUEUE_DELIVERY_FAILED: 'QUEUE_DELIVERY_FAILED',
   INSUFFICIENT_STORAGE: 'INSUFFICIENT_STORAGE',
   RATE_LIMIT_PRESSURE: 'RATE_LIMIT_PRESSURE',
+  // -- P6-D7: codes from the engine's publication and download policies ---
+  ARTIFACT_QUARANTINED: 'ARTIFACT_QUARANTINED',
+  ARTIFACT_HASH_MISMATCH: 'ARTIFACT_HASH_MISMATCH',
 } as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES];
@@ -62,6 +65,8 @@ export const ERROR_MESSAGES: Record<ErrorCode, string> = {
   VALIDATION_ERROR: 'Dados inválidos na requisição.',
   RATE_LIMITED: 'Muitas requisições. Tente novamente em instantes.',
   NOT_READY: 'O resultado ainda não está disponível para download.',
+  ARTIFACT_QUARANTINED: 'O artefato foi reprovado na auditoria e não pode ser baixado.',
+  ARTIFACT_HASH_MISMATCH: 'O arquivo não corresponde ao hash registrado na auditoria.',
   STORAGE_UNAVAILABLE: 'O armazenamento de arquivos não está disponível.',
   QUEUE_FULL:
     'A fila de conversões está cheia. Tente novamente em alguns instantes.',

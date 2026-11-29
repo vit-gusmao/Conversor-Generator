@@ -373,6 +373,13 @@ export class ConversionsService {
   async getResult(user: AuthenticatedUser, id: string): Promise<ResultSummary> {
     const row = await this.findOwned(id, user);
     const runId = this.requireRunId(row);
+    // P6-D1/BE-03: result data only for a successful terminal run, matching
+    // the engine's own guard (quarantine stays engine-enforced and is
+    // propagated here as ARTIFACT_QUARANTINED).
+    const status = statusOf(row);
+    if (status === 'failed' || status === 'cancelled') {
+      throw ApiError.conflict(ERROR_CODES.NOT_READY, { status });
+    }
     return this.converter.result(runId);
   }
 

@@ -112,6 +112,7 @@ def job(run_id: str) -> dict[str, Any]:
 @router.get("/jobs/{run_id}/result", dependencies=[Depends(internal_guard)])
 @router.get("/runs/{run_id}/result", dependencies=[Depends(internal_guard)])
 def result(run_id: str) -> dict[str, Any]:
+    _assert_run_readable(run_id)
     data = repo.result_summary(run_id)
     if data is None:
         raise ApiError(404, "NOT_FOUND", "Resultado não encontrado.")
@@ -121,6 +122,7 @@ def result(run_id: str) -> dict[str, Any]:
 @router.get("/jobs/{run_id}/result-summary", dependencies=[Depends(internal_guard)])
 @router.get("/runs/{run_id}/result-summary", dependencies=[Depends(internal_guard)])
 def result_overview(run_id: str) -> dict[str, Any]:
+    _assert_run_readable(run_id)
     data = repo.result_overview(run_id)
     if data is None:
         raise ApiError(404, "NOT_FOUND", "Resultado não encontrado.")
@@ -173,14 +175,19 @@ def preview(
 @router.get("/runs/{run_id}/download", dependencies=[Depends(internal_guard)])
 def download(run_id: str):
     """Streams the workbook; the gateway forwards it without buffering."""
+    _assert_run_readable(run_id)
     stream = repo.xlsx_stream(run_id)
     if stream is None:
         raise ApiError(409, "NOT_READY", "Arquivo ainda não disponível.")
+    from api.serialization import content_disposition
+
+    # BE-09: the workbook name matches the public download (document name).
+    name = _document_name_of(run_id) or f"conversao-{run_id}"
     return StreamingResponse(
         iter(lambda: stream.read(1024 * 1024), b""),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={
-            "Content-Disposition": f'attachment; filename="conversao-{run_id}.xlsx"',
+            "Content-Disposition": content_disposition(f"{name.rsplit('.', 1)[0]}.xlsx"),
             "X-Content-Type-Options": "nosniff",
         },
     )
@@ -292,8 +299,49 @@ def internal_capabilities() -> dict[str, Any]:
     return capabilities_payload()
 
 
+_RUN_TERMINAL = {"completed", "completed_with_warnings", "failed", "cancelled"}
+
+
+def _run_or_404(run_id: str) -> dict[str, Any]:
+    run = repo.get_run(run_id)
+    if run is None:
+        raise ApiError(404, "NOT_FOUND", "Execução não encontrada.")
+    return run
+
+
+def _assert_run_readable(run_id: str) -> dict[str, Any]:
+    """P6-D1: result-level data only leaves the engine for a terminal,
+    publishable run (BE-02/BE-03 parity with the public routes)."""
+    run = _run_or_404(run_id)
+    if run["status"] not in _RUN_TERMINAL:
+        raise ApiError(
+            409,
+            "NOT_READY",
+            "A execução ainda não foi concluída.",
+            details={"status": run["status"]},
+        )
+    publication = (run.get("stats") or {}).get("publication_status")
+    if publication == "quarantined":
+        raise ApiError(
+            409,
+            "ARTIFACT_QUARANTINED",
+            "O artefato foi reprovado por uma falha fatal de integridade e não pode ser baixado.",
+            details={"publication_status": publication},
+        )
+    return run
+
+
+def _document_name_of(run_id: str) -> str | None:
+    run = repo.get_run(run_id) or {}
+    conversion_id = run.get("conversion_id")
+    if not conversion_id:
+        return None
+    return repo.document_name_for_conversion(conversion_id)
+
+
 @router.get("/runs/{run_id}/exports", dependencies=[Depends(internal_guard)])
 def internal_exports(run_id: str) -> dict[str, Any]:
+    _assert_run_readable(run_id)
     items = repo.exports(run_id)
     run = repo.get_run(run_id) or {}
     conversion_id = run.get("conversion_id")
@@ -308,11 +356,13 @@ def internal_exports(run_id: str) -> dict[str, Any]:
 
 @router.post("/runs/{run_id}/exports", status_code=201, dependencies=[Depends(internal_guard)])
 def internal_create_export(run_id: str, body: ExportRequest) -> dict[str, Any]:
+    _assert_run_readable(run_id)
     return _service.create_export_for_run(run_id, body.format, body.options)
 
 
 @router.get("/runs/{run_id}/exports/{export_id}/download", dependencies=[Depends(internal_guard)])
 def internal_download_export(run_id: str, export_id: str) -> Response:
+    _assert_run_readable(run_id)
     meta = repo.export_by_id(run_id, export_id)
     if meta is None:
         raise ApiError(404, "NOT_FOUND", "Exportação não encontrada.")
@@ -321,10 +371,12 @@ def internal_download_export(run_id: str, export_id: str) -> Response:
     data = get_storage().get_bytes(meta["storage_key"])
     if meta.get("sha256") and __import__("hashlib").sha256(data).hexdigest() != meta["sha256"]:
         raise ApiError(409, "ARTIFACT_HASH_MISMATCH", "O hash registrado não confere.")
+    from api.serialization import content_disposition
+
     return Response(
         content=data,
         media_type=meta["mime_type"],
-        headers={"Content-Disposition": f'attachment; filename="{meta["filename"]}"'},
+        headers={"Content-Disposition": content_disposition(meta["filename"])},
     )
 
 
@@ -335,6 +387,7 @@ def internal_text(
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=50_000, ge=1, le=200_000),
 ) -> dict[str, Any]:
+    _assert_run_readable(run_id)
     return _service.text_for_run(run_id, page=page, offset=offset, limit=limit)
 
 

@@ -6,6 +6,7 @@ import type { StorageService } from '../../upload/storage.service';
 import { ConversionEventsService } from '../realtime/conversion-events.service';
 import { FakePrisma } from '../../../test/helpers/fake-prisma';
 import { captureApiErrorAsync, makePdf, uuidPattern } from '../../../test/helpers/test-utils';
+import { ApiError } from '../../common/errors/api-error';
 
 import { BatchesService } from '../batches/batches.service';
 
@@ -333,6 +334,30 @@ describe('ConversionsService', () => {
     expect(error.status).toBe(409);
     expect(error.code).toBe('NOT_READY');
     expect(converter.download).not.toHaveBeenCalled();
+  });
+
+  it('blocks the result for failed and cancelled runs (P6-D1/BE-03)', async () => {
+    const created = await service.create(user, makeFile());
+    prisma.conversions[0]['status'] = 'failed';
+
+    const error = await captureApiErrorAsync(() => service.getResult(user, created.conversion_id));
+    expect(error.status).toBe(409);
+    expect(error.code).toBe('NOT_READY');
+    expect(converter.result).not.toHaveBeenCalled();
+  });
+
+  it('propagates the engine quarantine on download (P6-D1/BE-02)', async () => {
+    const created = await service.create(user, makeFile());
+    prisma.conversions[0]['status'] = 'completed';
+    converter.download.mockRejectedValue(
+      new ApiError('ARTIFACT_QUARANTINED', 409, 'quarantined'),
+    );
+
+    const error = await captureApiErrorAsync(() =>
+      service.getDownload(user, created.conversion_id),
+    );
+    expect(error.status).toBe(409);
+    expect(error.code).toBe('ARTIFACT_QUARANTINED');
   });
 
   it('proxies download for a completed conversion', async () => {
