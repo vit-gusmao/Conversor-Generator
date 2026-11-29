@@ -5,8 +5,8 @@ engine and records exactly which one ran, with version, DPI and parameters.
 When no engine is installed the pipeline does **not** hallucinate text: it
 records an `OCR_UNAVAILABLE` issue and leaves the region unclassified.
 
-The registry order is the preference order: `glm-ocr` (local VLM on GPU via
-Ollama) first, then the lightweight deterministic recognizers.
+The registry order is the preference order: `minicpm-ocr` (local VLM on GPU
+via Ollama, plano 01) first, then the lightweight deterministic recognizers.
 """
 
 from __future__ import annotations
@@ -18,7 +18,70 @@ from typing import Any
 
 from config import settings
 from engine.ocr.base import OcrEngine, OcrUnavailable, OcrWord
-from engine.ocr.glmocr import GlmOcrEngine
+from engine.ocr.geometry import (
+    distribute_boxes,
+    grid_boxes,
+    segment_text_lines,
+    words_in_box,
+)
+from engine.ocr.minicpm import MiniCpmOcrClient, OcrUnavailable as _ClientUnavailable
+from engine.ocr.vlm_parsers import (
+    looks_like_html_table,
+    normalize_table,
+    parse_html_table,
+    strip_html,
+)
+
+
+class MiniCpmOcrEngine(OcrEngine):
+    """Legacy whole-page adapter over the MiniCPM client (plano 01/D13).
+
+    The hybrid pipeline calls the client directly per region; this adapter
+    keeps the `OcrEngine` interface for the internal non-hybrid test path.
+    """
+
+    name = "minicpm-ocr"
+    kind = "ocr"
+
+    def __init__(self, client: MiniCpmOcrClient | None = None) -> None:
+        self._client = client or MiniCpmOcrClient()
+        self.version = self._client.model
+        self.boxing_method = "projection_v1"
+
+    @classmethod
+    def available(cls) -> bool:
+        try:
+            from engine.ocr.minicpm import probe_service
+
+            return probe_service(settings.ocr_vlm_host, settings.ocr_vlm_port, settings.ocr_vlm_model)
+        except Exception:  # noqa: BLE001 - a broken probe must never crash selection
+            return False
+
+    def recognize(self, image, *, mode: str = "page", lang: str | None = None) -> list[OcrWord]:
+        import io
+
+        buffer = io.BytesIO()
+        image.convert("RGB").save(buffer, format="PNG")
+        try:
+            result = self._client.recognize(buffer.getvalue(), kind="text")
+        except _ClientUnavailable as exc:
+            raise OcrUnavailable(str(exc)) from exc
+
+        width, height = image.size
+        confidence = 0.90
+        lines = [line.strip() for line in result.text.splitlines() if line.strip()]
+        if not lines:
+            raise OcrUnavailable("minicpm-ocr não retornou linhas de texto")
+        if len(lines) == 1:
+            words = words_in_box(lines[0], (0.0, 0.0, float(width), float(height)), confidence)
+            return words
+        boxes = segment_text_lines(image)
+        if len(boxes) != len(lines):
+            boxes = distribute_boxes((0.0, 0.0, float(width), float(height)), len(lines))
+        words: list[OcrWord] = []
+        for line, box in zip(lines, boxes):
+            words.extend(words_in_box(line, box, confidence))
+        return words
 
 
 class TesseractEngine(OcrEngine):
@@ -147,7 +210,7 @@ class NullEngine(OcrEngine):
         raise OcrUnavailable("No OCR engine is installed")
 
 
-_ENGINES: tuple[type[OcrEngine], ...] = (GlmOcrEngine, RapidOCREngine, TesseractEngine)
+_ENGINES: tuple[type[OcrEngine], ...] = (MiniCpmOcrEngine, RapidOCREngine, TesseractEngine)
 
 
 def available_engines() -> list[str]:
@@ -200,7 +263,7 @@ __all__ = [
     "OcrWord",
     "OcrEngine",
     "OcrUnavailable",
-    "GlmOcrEngine",
+    "MiniCpmOcrEngine",
     "TesseractEngine",
     "RapidOCREngine",
     "NullEngine",

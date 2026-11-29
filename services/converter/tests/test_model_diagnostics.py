@@ -36,13 +36,16 @@ def fake_ollama(monkeypatch):
                 200,
                 json={"models": [{"name": name, "digest": f"sha256:{name}"} for name in state["models"]]},
             )
-        if request.url.path == "/api/generate":
+        if request.url.path == "/api/chat":
             body = json.loads(request.content)
-            if body.get("images") and not state["ocr_ok"]:
+            has_images = any(
+                (message or {}).get("images") for message in body.get("messages") or []
+            )
+            if has_images and not state["ocr_ok"]:
                 return httpx.Response(400, text="model does not support images")
-            if body.get("images") and state["ocr_hang"]:
+            if has_images and state["ocr_hang"]:
                 raise httpx.ReadTimeout("timeout", request=request)
-            return httpx.Response(200, json={"response": "ok"})
+            return httpx.Response(200, json={"message": {"role": "assistant", "content": "ok"}})
         return httpx.Response(404)
 
     transport = httpx.MockTransport(handler)

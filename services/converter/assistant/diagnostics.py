@@ -56,15 +56,23 @@ def test_ocr(base_url: str, model: str | None, *, timeout: float = 30.0) -> dict
         return {"available": False, "error": "Informe a tag do modelo de OCR.", "latency_ms": None}
     started = time.perf_counter()
     try:
+        # Plano 01/P1-T5: o probe de OCR usa /api/chat (o /api/generate é o
+        # caminho do modelo descartado) e nunca roda em polling — é um teste
+        # disparado pelo usuário na gestão de modelos.
         with httpx.Client(timeout=timeout) as client:
             response = client.post(
-                f"{base_url}/api/generate",
+                f"{base_url}/api/chat",
                 json={
                     "model": model,
-                    "prompt": "Descreva a imagem em uma frase curta.",
-                    "images": [base64.b64encode(_TINY_PNG).decode("ascii")],
+                    "messages": [
+                        {
+                            "role": "user",
+                            "content": "Descreva a imagem em uma frase curta.",
+                            "images": [base64.b64encode(_TINY_PNG).decode("ascii")],
+                        }
+                    ],
                     "stream": False,
-                    "options": {"num_predict": 16},
+                    "options": {"num_predict": 16, "temperature": 0},
                 },
             )
             response.raise_for_status()
@@ -88,10 +96,10 @@ def test_llm(base_url: str, model: str | None, *, timeout: float = 60.0) -> dict
     try:
         with httpx.Client(timeout=timeout) as client:
             response = client.post(
-                f"{base_url}/api/generate",
+                f"{base_url}/api/chat",
                 json={
                     "model": model,
-                    "prompt": "Responda apenas: ok",
+                    "messages": [{"role": "user", "content": "Responda apenas: ok"}],
                     "stream": False,
                     # Qwen3.5 thinking can starve short answers.
                     "think": False,
