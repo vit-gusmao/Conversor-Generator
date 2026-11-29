@@ -411,16 +411,18 @@ Abra <http://localhost:5173>. Em `full`, o navegador fala com o NestJS (`:3000`)
 que valida o upload, autentica, persiste a tarefa, transmite o SSE e delega a
 conversão ao FastAPI por `x-internal-token`. O motor não é exposto ao navegador.
 
-O servidor de desenvolvimento do Vite faz proxy de `/api` para
-`http://localhost:3000` (padrão). Para usar o modo `standalone` nesse fluxo,
-aponte o proxy para a porta 8000:
+O servidor de desenvolvimento do Vite faz proxy de `/api` conforme o modo
+(P6-A6/D5): `standalone` aponta para o motor Python em `http://localhost:8000`
+e `full` para o NestJS em `http://localhost:3000`:
 
 ```bash
-# Windows (PowerShell)
-$env:VITE_API_PROXY_TARGET="http://localhost:8000"; npm --prefix apps/web run dev
-# Linux/macOS
-VITE_API_PROXY_TARGET=http://localhost:8000 npm --prefix apps/web run dev
+npm --prefix apps/web run dev:standalone   # proxy → http://localhost:8000 (padrão)
+npm --prefix apps/web run dev:full         # proxy → http://localhost:3000
 ```
+
+Na inicialização, o Vite testa `GET /health` no destino e imprime um aviso
+claro se não houver resposta. `VITE_API_PROXY_TARGET` sobrescreve qualquer
+dos dois padrões.
 
 ### 4. Docker Compose (stack completa, não executada no ambiente de construção)
 
@@ -496,7 +498,7 @@ completa está em [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 | `ASSISTANT_ENABLED` | `false` | assistente local (RAG com Ollama e Qwen3.5-4B) |
 | `RETENTION_PDF_DAYS`, `RETENTION_XLSX_DAYS`, `RETENTION_AUDIT_DAYS` | `7` / `30` / `90` | prazos informativos exibidos em `/settings`; **não são aplicados** |
 | `VITE_API_BASE` | `/api/v1` | base da API compilada na interface (**em tempo de build**) |
-| `VITE_API_PROXY_TARGET` | `http://localhost:3000` | alvo do proxy do Vite em desenvolvimento (use `http://localhost:8000` no modo `standalone`) |
+| `VITE_API_PROXY_TARGET` | `http://localhost:8000` (standalone) / `http://localhost:3000` (full) | alvo do proxy do Vite; sobrescreve o padrão do modo |
 
 Os valores de desenvolvimento permitem executar sem configuração, mas o motor
 registra um aviso ao iniciar quando `CONVERTER_INTERNAL_TOKEN` ou `JWT_SECRET`

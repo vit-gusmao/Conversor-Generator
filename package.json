@@ -17,7 +17,9 @@
     "test:desktop": "npm --prefix apps/desktop test",
     "test:py": "python -m pytest services/converter/tests -q",
     "db:generate": "npm --prefix apps/api run db:generate",
-    "db:push": "npm --prefix apps/api run db:push"
+    "db:push": "npm --prefix apps/api run db:push",
+    "dev:web:standalone": "npm --prefix apps/web run dev:standalone",
+    "dev:web:full": "npm --prefix apps/web run dev:full"
   },
   "engines": {
     "node": ">=20"

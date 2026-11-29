@@ -1,20 +1,61 @@
 import { fileURLToPath, URL } from 'node:url';
-import { defineConfig, loadEnv } from 'vite';
+import { defineConfig, loadEnv, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
 /**
- * The dev server proxies `/api` to the public API so the browser never needs
- * CORS. Default target is the NestJS API (full mode); point
- * VITE_API_PROXY_TARGET at http://localhost:8000 for standalone mode.
+ * Dev proxy target per mode (P6-A6/D5):
+ * - `standalone` (default): the Python engine on http://localhost:8000;
+ * - `full`: the NestJS gateway on http://localhost:3000.
+ * Both are overridden by VITE_API_PROXY_TARGET.
  */
+function proxyTargetFor(mode: string, env: Record<string, string>): string {
+  const explicit = env.VITE_API_PROXY_TARGET || process.env.VITE_API_PROXY_TARGET;
+  if (explicit) return explicit;
+  if (mode === 'full') return 'http://localhost:3000';
+  return 'http://localhost:8000';
+}
+
+/**
+ * Startup probe: if the proxy target does not answer `GET /health`, print a
+ * clear warning instead of letting every request fail with a confusing 500.
+ */
+function backendHealthCheck(target: () => string): Plugin {
+  return {
+    name: 'backend-health-check',
+    configureServer(server) {
+      const check = async () => {
+        const url = `${target()}/health`;
+        try {
+          const response = await fetch(url, { signal: AbortSignal.timeout(2000) });
+          if (!response.ok) {
+            server.config.logger.warn(
+              `[dev-proxy] ${url} respondeu ${response.status} — o backend pode não estar pronto.`,
+            );
+          }
+          return;
+        } catch {
+          server.config.logger.warn(
+            `[dev-proxy] Nenhum backend em ${url}. ` +
+              'Inicie `starter-local-server.cmd` (standalone) ou `npm run dev:api` (full), ' +
+              'ou aponte VITE_API_PROXY_TARGET para outro destino.',
+          );
+        }
+      };
+      // Run after the server prints its own banner.
+      server.httpServer?.once('listening', () => {
+        setTimeout(() => void check(), 300);
+      });
+    },
+  };
+}
+
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
-  const proxyTarget =
-    env.VITE_API_PROXY_TARGET || process.env.VITE_API_PROXY_TARGET || 'http://localhost:3000';
+  const proxyTarget = proxyTargetFor(mode, env);
 
   return {
-    plugins: [react(), tailwindcss()],
+    plugins: [react(), tailwindcss(), backendHealthCheck(() => proxyTarget)],
     resolve: {
       alias: {
         '@': fileURLToPath(new URL('./src', import.meta.url)),

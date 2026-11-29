@@ -6,12 +6,14 @@
   "type": "module",
   "description": "Conversor Generator — frontend React com trilha de auditoria da conversão",
   "scripts": {
-    "dev": "vite",
+    "dev": "vite --mode standalone",
     "build": "tsc --noEmit -p tsconfig.json && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "dev:standalone": "vite --mode standalone",
+    "dev:full": "vite --mode full"
   },
   "dependencies": {
     "@pdf2x/contracts": "file:../../packages/contracts",
