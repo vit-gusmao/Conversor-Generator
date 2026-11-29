@@ -397,10 +397,10 @@
       "expected": {
         "schema_version": 2,
         "target_formats": [
-          "fields_csv",
           "fields_xlsx",
-          "txt",
-          "xlsx"
+          "fields_csv",
+          "xlsx",
+          "txt"
         ],
         "ocr": {
           "enabled": true,

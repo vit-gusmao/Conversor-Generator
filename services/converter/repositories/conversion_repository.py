@@ -1049,6 +1049,18 @@ class ConversionRepository:
                 for row in self._fields_query(session, run_id)
             ]
 
+    def document_name_for_run(self, run_id: str) -> str | None:
+        """Filename of the document behind a run (spreadsheets, P2-T4)."""
+        with self._session() as session:
+            row = session.execute(
+                select(PublicDocumentRow.filename)
+                .select_from(Run)
+                .join(PublicConversionRow, PublicConversionRow.id == Run.conversion_id)
+                .join(PublicDocumentRow, PublicDocumentRow.id == PublicConversionRow.document_id)
+                .where(Run.id == run_id)
+            ).first()
+            return str(row[0]) if row and row[0] else None
+
     def document_name_for_conversion(self, conversion_id: str) -> str | None:
         """Filename of the document behind a conversion (P6-D1/BE-09)."""
         with self._session() as session:

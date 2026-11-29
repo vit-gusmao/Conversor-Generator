@@ -41,6 +41,11 @@ class ExportOptions:
     formula_policy: str = "safe"  # safe | raw
     table_ids: list[str] | None = None
     value_mode: str = "original"  # original | canonical
+    # Plano 02 (fields_xlsx/fields_csv)
+    layout: str = "wide"  # wide | long
+    include_meta_columns: bool = False
+    include_detail_sheet: bool = True
+    include_text_sheet: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -54,6 +59,10 @@ class ExportOptions:
             "formula_policy": self.formula_policy,
             "table_ids": self.table_ids,
             "value_mode": self.value_mode,
+            "layout": self.layout,
+            "include_meta_columns": self.include_meta_columns,
+            "include_detail_sheet": self.include_detail_sheet,
+            "include_text_sheet": self.include_text_sheet,
         }
 
     @property

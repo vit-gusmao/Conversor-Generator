@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 from exports.base import ExportError, ExportOptions, ExportResult
 from exports.csv_writer import export_csv
@@ -45,6 +46,19 @@ EXPORT_SPECS: dict[str, ExporterSpec] = {
         extension=".xlsx",
         description="Planilha tipada com proveniência por célula.",
     ),
+    # Plano 02/D1: planilha de campos ("Nome: José da Silva" -> coluna Nome).
+    "fields_xlsx": ExporterSpec(
+        format="fields_xlsx",
+        mime_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        extension=".xlsx",
+        description="Planilha de campos: uma linha por registro, colunas = rótulos.",
+    ),
+    "fields_csv": ExporterSpec(
+        format="fields_csv",
+        mime_type="text/csv; charset=utf-8",
+        extension=".csv",
+        description="Campos em CSV (perfil excel_br por padrão).",
+    ),
 }
 
 
@@ -67,8 +81,29 @@ def run_export(
     ir: DocumentIR,
     text_plan: TextArtifactPlan | None = None,
     options: ExportOptions | None = None,
+    fields: "list[dict[str, Any]] | None" = None,
+    text_plan_pages: "list[dict[str, Any]] | None" = None,
+    filename_base: "str | None" = None,
 ) -> ExportResult:
     fmt = (fmt or "").lower()
+    if fmt == "fields_xlsx":
+        from exports.fields_writer import export_fields_xlsx
+
+        return export_fields_xlsx(
+            fields or [],
+            text_plan_pages or [],
+            options,
+            filename_base=filename_base or "documento",
+        )
+    if fmt == "fields_csv":
+        from exports.fields_writer import export_fields_csv
+
+        return export_fields_csv(
+            fields or [],
+            text_plan_pages or [],
+            options,
+            filename_base=filename_base or "documento",
+        )
     if fmt == "txt":
         if text_plan is None:
             raise ExportError("EXPORT_PLAN_MISSING", "Plano textual indisponível para o TXT.")

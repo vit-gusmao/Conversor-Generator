@@ -393,6 +393,54 @@ def embedded_rotated_image_page(path: Path) -> None:
     c.save()
     image_path.unlink(missing_ok=True)
 
+
+
+def kv_dash_page(path: Path) -> None:
+    """P2-T3: `Label - valor` com traco cercado de espacos."""
+    c = _canvas(path)
+    _line(c, 72, 100, "Setor - Financeiro")
+    _line(c, 72, 130, "2020 - 2021")
+    _line(c, 72, 160, "Empresa - BETA Sistemas")
+    c.showPage()
+    c.save()
+
+
+def kv_dotted_page(path: Path) -> None:
+    """P2-T3: leaders pontilhados entre rotulo e valor."""
+    c = _canvas(path)
+    _line(c, 72, 100, "Nome............: José da Silva")
+    _line(c, 72, 130, "Matrícula ......: MAT-042")
+    c.showPage()
+    c.save()
+
+
+def kv_tab_page(path: Path) -> None:
+    """P2-T3: lacuna horizontal grande entre rotulo e valor."""
+    c = _canvas(path)
+    _line(c, 72, 100, "Nome:")
+    _line(c, 260, 100, "Maria Souza")
+    _line(c, 72, 130, "Telefone:")
+    _line(c, 260, 130, "(11) 99999-0000")
+    c.showPage()
+    c.save()
+
+
+def kv_bold_label_page(path: Path) -> None:
+    """P2-T3: rotulo em negrito sem separador."""
+    c = _canvas(path)
+    _line(c, 72, 100, "Cargo", bold=True)
+    _line(c, 140, 100, "Analista de Dados")
+    c.showPage()
+    c.save()
+
+
+def kv_checkbox_page(path: Path) -> None:
+    """P2-T3: opcoes marcadas estilo formulario."""
+    c = _canvas(path)
+    _line(c, 72, 100, "Status: ( X ) Aprovado   (   ) Pendente   (   ) Em análise")
+    c.showPage()
+    c.save()
+
 def mixed_native_scan(path: Path) -> None:
     """Page 1 has a real text layer; page 2 is an image only (no OCR layer)."""
     from PIL import Image, ImageDraw, ImageFont
@@ -469,6 +517,11 @@ BUILDERS = {
     "form_kv_page": form_kv_page,
     "cid_font_page": cid_font_page,
     "embedded_rotated_image_page": embedded_rotated_image_page,
+    "kv_dash_page": kv_dash_page,
+    "kv_dotted_page": kv_dotted_page,
+    "kv_tab_page": kv_tab_page,
+    "kv_bold_label_page": kv_bold_label_page,
+    "kv_checkbox_page": kv_checkbox_page,
     "mixed_native_scan": mixed_native_scan,
     "native_plus_blank": native_plus_blank,
     "encrypted_pdf": encrypted_pdf,

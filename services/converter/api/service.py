@@ -215,7 +215,8 @@ def _normalize_options(
         target = [item.strip() for item in target.split(",") if item.strip()]
     if not isinstance(target, list) or not target:
         raise ApiError(400, "INVALID_OPTION", "target_formats deve ser uma lista não vazia.")
-    allowed_targets = {"xlsx", "txt", "csv"}
+    # Plano 02/D1/D7: os formatos de campos entram como alvos válidos.
+    allowed_targets = {"xlsx", "txt", "csv", "fields_xlsx", "fields_csv"}
     invalid = [item for item in target if str(item).lower() not in allowed_targets]
     if invalid:
         raise ApiError(
@@ -906,6 +907,22 @@ class ConversionService:
         self._assert_publishable(owner_id, conversion_id, run_id)
         return self.create_export_for_run(run_id, fmt, options)
 
+    #: Opções conhecidas por formato (plano 02/P2-T5): qualquer outra chave é
+    #: rejeitada com UNKNOWN_EXPORT_OPTION em vez de descartada em silêncio.
+    _EXPORT_OPTION_KEYS = {
+        "txt": {"encoding", "newline", "page_separator", "include_table_text"},
+        "csv": {
+            "csv_profile", "profile", "csv_delimiter", "delimiter",
+            "formula_policy", "table_ids", "value_mode", "layout",
+        },
+        "xlsx": set(),
+        "fields_xlsx": {"include_meta_columns", "include_detail_sheet", "include_text_sheet"},
+        "fields_csv": {
+            "csv_profile", "profile", "csv_delimiter", "delimiter",
+            "layout", "include_meta_columns",
+        },
+    }
+
     def create_export_for_run(
         self, run_id: str, fmt: str, options: dict[str, Any] | None = None
     ) -> dict[str, Any]:
@@ -917,14 +934,17 @@ class ConversionService:
             if existing is None:
                 raise ApiError(409, "NOT_READY", "O arquivo XLSX ainda não está disponível.")
             return existing
+        if fmt == "fields_xlsx" or fmt == "fields_csv":
+            return self._create_fields_export(run_id, fmt, options)
         if fmt not in {"txt", "csv"}:
             raise ApiError(
                 400,
                 "UNSUPPORTED_FORMAT",
-                "Formato de exportação deve ser 'txt', 'csv' ou 'xlsx'.",
-                details={"available": ["txt", "csv", "xlsx"]},
+                "Formato de exportação deve ser 'txt', 'csv', 'xlsx', 'fields_xlsx' ou 'fields_csv'.",
+                details={"available": sorted({"txt", "csv", "xlsx", "fields_xlsx", "fields_csv"})},
             )
         raw = dict(options or {})
+        self._reject_unknown_options(fmt, raw)
         export_options = ExportOptions(
             format=fmt,
             encoding=str(raw.get("encoding") or "utf-8"),
@@ -1191,6 +1211,54 @@ class ConversionService:
             return self._load(session, owner_id, conversion_id)
         finally:
             session.close()
+
+    def _reject_unknown_options(self, fmt: str, raw: dict[str, Any]) -> None:
+        known = self._EXPORT_OPTION_KEYS.get(fmt, set())
+        unknown = sorted(set(raw) - known - {"format"})
+        if unknown:
+            raise ApiError(
+                400,
+                "UNKNOWN_EXPORT_OPTION",
+                "Opção de exportação desconhecida: " + ", ".join(unknown),
+                details={"format": fmt, "unknown": unknown, "allowed": sorted(known)},
+            )
+
+    def _create_fields_export(self, run_id: str, fmt: str, options: dict[str, Any] | None) -> dict[str, Any]:
+        """Planilha de campos (P2-T4/D4): lê os campos persistidos, nunca o IR."""
+        raw = dict(options or {})
+        self._reject_unknown_options(fmt, raw)
+        fields = self.repo.fields_for_run(run_id)
+        payload = self.repo.text_plan(run_id)
+        pages = []
+        if payload:
+            plan = plan_from_payload(payload)
+            pages = [
+                {"page_number": page.page_number, "text": "".join(s.text for s in page.segments)}
+                for page in plan.pages
+            ]
+        document_name = self.repo.document_name_for_run(run_id) or "documento"
+        export_options = ExportOptions(
+            format=fmt,
+            csv_profile=str(raw.get("csv_profile") or raw.get("profile") or "excel_br"),
+            csv_delimiter=raw.get("csv_delimiter") or raw.get("delimiter"),
+        )
+        merged = dict(export_options.to_dict())
+        for key in ("include_meta_columns", "include_detail_sheet", "include_text_sheet", "layout"):
+            if key in raw:
+                merged[key] = raw[key]
+        options_obj = ExportOptions(format=fmt, csv_profile=merged.get("csv_profile", "excel_br"))
+        try:
+            export = run_export(
+                fmt,
+                ir=None,
+                fields=fields,
+                text_plan_pages=pages,
+                options=options_obj,
+                filename_base=document_name,
+            )
+        except ExportError as exc:
+            raise ApiError(400, exc.code, exc.message, details=exc.details) from exc
+        return self.repo.store_export(run_id, export, publication_status="approved")
 
     def _active_run(self, owner_id: str, conversion_id: str, *, require_terminal: bool = False) -> str:
         session = get_session_factory()()
