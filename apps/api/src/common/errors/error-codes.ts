@@ -38,6 +38,7 @@ export const ERROR_CODES = {
   // -- options / delivery ------------------------------------------------
   INVALID_OPTION: 'INVALID_OPTION',
   UNSUPPORTED_TARGET_FORMAT: 'UNSUPPORTED_TARGET_FORMAT',
+  UNSUPPORTED_FORMAT: 'UNSUPPORTED_FORMAT',
   INCOMPATIBLE_OUTPUT_FORMAT: 'INCOMPATIBLE_OUTPUT_FORMAT',
   QUEUE_DELIVERY_FAILED: 'QUEUE_DELIVERY_FAILED',
   INSUFFICIENT_STORAGE: 'INSUFFICIENT_STORAGE',
@@ -87,6 +88,7 @@ export const ERROR_MESSAGES: Record<ErrorCode, string> = {
   UPLOAD_EXPIRED: 'A sessão de upload expirou. Inicie o envio novamente.',
   UPLOAD_CHECKSUM_MISMATCH: 'O hash do arquivo não confere com o conteúdo recebido.',
   INVALID_OPTION: 'Uma das opções enviadas não é suportada.',
+  UNSUPPORTED_FORMAT: 'Formato de exportação não suportado.',
   UNSUPPORTED_TARGET_FORMAT: 'O formato de saída solicitado não é suportado.',
   INCOMPATIBLE_OUTPUT_FORMAT:
     'O formato de saída escolhido não é compatível com este tipo de arquivo.',

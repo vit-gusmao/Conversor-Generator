@@ -76,7 +76,10 @@ class SpreadsheetConversionPipeline:
     # ------------------------------------------------------------------ run
     def run(self) -> PipelineResult:
         ir = DocumentIR(
-            file_name=self.options.source_name or self.spreadsheet_path.name, sha256="", page_count=0
+            file_name=self.options.source_name or self.spreadsheet_path.name,
+            sha256="",
+            page_count=0,
+            source_type="spreadsheet",
         )
         plan = WorkbookPlan()
         checks: list[dict] = []

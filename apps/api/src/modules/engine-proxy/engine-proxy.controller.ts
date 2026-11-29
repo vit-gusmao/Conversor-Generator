@@ -16,6 +16,7 @@ import type { Response } from 'express';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { contentDisposition } from '../../common/content-disposition';
 import { ApiError } from '../../common/errors/api-error';
+import { ERROR_CODES } from '../../common/errors/error-codes';
 import type { AuthenticatedUser } from '../../common/request-context';
 import { OptionalJwtGuard } from '../../auth/guards/optional-jwt.guard';
 
@@ -46,6 +47,26 @@ export class EngineProxyController {
     return this.proxy.json('/internal/v1/capabilities');
   }
 
+  @Get('conversions/:id/fields')
+  async fieldsPreview(
+    @Param('id') id: string,
+    @Query('layout') layout: string | undefined,
+    @Query('offset') offset: string | undefined,
+    @Query('limit') limit: string | undefined,
+    @CurrentUser() user: AuthenticatedUser | undefined,
+  ): Promise<unknown> {
+    const owner = requireUser(user);
+    const runId = await this.proxy.runIdFor(owner.id, id);
+    const params = new URLSearchParams();
+    if (layout) params.set('layout', layout);
+    if (offset) params.set('offset', offset);
+    if (limit) params.set('limit', limit);
+    const qs = params.toString();
+    return this.proxy.json(
+      `/internal/v1/runs/${encodeURIComponent(runId)}/fields${qs ? `?${qs}` : ''}`,
+    );
+  }
+
   @Get('conversions/:id/exports')
   async listExports(
     @Param('id') id: string,
@@ -56,6 +77,9 @@ export class EngineProxyController {
     return this.proxy.json(`/internal/v1/runs/${encodeURIComponent(runId)}/exports`);
   }
 
+  /** Plano 02/D1: enum dos contratos compartilhados. */
+  static readonly EXPORT_FORMATS = new Set(['txt', 'csv', 'xlsx', 'fields_xlsx', 'fields_csv']);
+
   @Post('conversions/:id/exports')
   @HttpCode(HttpStatus.CREATED)
   async createExport(
@@ -64,10 +88,16 @@ export class EngineProxyController {
     @CurrentUser() user: AuthenticatedUser | undefined,
   ): Promise<unknown> {
     const owner = requireUser(user);
+    // Plano 02/P2-T6: o formato é validado pelo enum dos contratos; formato
+    // desconhecido é 400 aqui, conhecido demais para o motor é 400 do motor.
+    const format = String(body?.format ?? '').toLowerCase();
+    if (!EngineProxyController.EXPORT_FORMATS.has(format)) {
+      throw ApiError.badRequest(ERROR_CODES.UNSUPPORTED_FORMAT, { format: body?.format });
+    }
     const runId = await this.proxy.runIdFor(owner.id, id);
     return this.proxy.json(`/internal/v1/runs/${encodeURIComponent(runId)}/exports`, {
       method: 'POST',
-      body: { format: body?.format, options: body?.options ?? {} },
+      body: { format, options: body?.options ?? {} },
     });
   }
 

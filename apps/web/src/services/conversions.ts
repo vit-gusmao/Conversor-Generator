@@ -190,6 +190,31 @@ export async function getPreview(
   });
 }
 
+export interface FieldsPreview {
+  layout: 'wide' | 'long';
+  headers: string[];
+  rows: unknown[][];
+  total_rows: number;
+  total_fields: number;
+  offset: number;
+  limit: number;
+}
+
+/** Prévia da planilha de campos (P2-T7). */
+export async function getFieldsPreview(
+  id: string,
+  params: { layout?: 'wide' | 'long'; offset?: number; limit?: number } = {},
+): Promise<FieldsPreview> {
+  const query = new URLSearchParams();
+  if (params.layout) query.set('layout', params.layout);
+  if (params.offset !== undefined) query.set('offset', String(params.offset));
+  if (params.limit !== undefined) query.set('limit', String(params.limit));
+  const qs = query.toString();
+  return apiFetch<FieldsPreview>(
+    `/conversions/${encodeURIComponent(id)}/fields${qs ? `?${qs}` : ''}`,
+  );
+}
+
 export async function downloadExcel(id: string): Promise<Blob> {
   return apiBlob(`/conversions/${encodeURIComponent(id)}/download`);
 }

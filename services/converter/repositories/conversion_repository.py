@@ -2048,6 +2048,9 @@ def _text_plan_payload(plan) -> dict[str, Any]:
         "page_separator": plan.page_separator,
         "source_sha256": plan.source_sha256,
         "source_name": plan.source_name,
+        # P2-T8: pdf | image | spreadsheet | txt | csv | xlsx — the assistant
+        # labels documents by this instead of assuming "pdf".
+        "source_type": getattr(plan, "source_type", None) or "pdf",
         "warnings": plan.warnings,
         "pages": [
             {

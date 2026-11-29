@@ -525,6 +525,9 @@ class DocumentIR:
     file_name: str
     sha256: str
     page_count: int
+    #: Provenance label (P2-T8): pdf | image | spreadsheet. Feeds the text
+    #: plan's `source_type`, which the assistant uses for document labels.
+    source_type: str = "pdf"
     pdf_version: str | None = None
     pages: list[PageResult] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)

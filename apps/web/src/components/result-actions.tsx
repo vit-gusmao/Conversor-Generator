@@ -100,7 +100,10 @@ export function ResultActions({ conversionId, overview, filename }: ResultAction
     });
   }
 
-  function generate(format: 'txt' | 'csv', options: Record<string, unknown> = {}) {
+  function generate(
+    format: 'txt' | 'csv' | 'fields_xlsx' | 'fields_csv',
+    options: Record<string, unknown> = {},
+  ) {
     createExport.mutate(
       { format, options },
       {
@@ -192,6 +195,22 @@ export function ResultActions({ conversionId, overview, filename }: ResultAction
               <span className="flex-1">Texto (.txt) — gerar agora</span>
             </DropdownMenuItem>
           )}
+
+          {/* Plano 02/P2-T7: os formatos de campos são opções principais. */}
+          <DropdownMenuItem
+            disabled={createExport.isPending}
+            onSelect={() => generate('fields_xlsx')}
+          >
+            <FileSpreadsheet aria-hidden="true" />
+            <span className="flex-1">Planilha de campos (.xlsx)</span>
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            disabled={createExport.isPending}
+            onSelect={() => generate('fields_csv')}
+          >
+            <Table2 aria-hidden="true" />
+            <span className="flex-1">Campos (.csv)</span>
+          </DropdownMenuItem>
 
           {csvArtifact ? (
             <DropdownMenuItem

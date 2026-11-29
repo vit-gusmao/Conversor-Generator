@@ -53,6 +53,9 @@ class TextArtifactPlan:
     pages: list[TextPage]
     source_sha256: str | None = None
     source_name: str | None = None
+    #: Provenance of the text (P2-T8): pdf | image | spreadsheet | txt | csv |
+    #: xlsx. The assistant labels documents by THIS, never by an assumed "pdf".
+    source_type: str = "pdf"
     encoding: str = "utf-8"
     newline: str = "lf"
     page_separator: str = "form_feed"
@@ -102,6 +105,7 @@ def build_text_plan(ir: DocumentIR, *, include_table_text: bool = True) -> TextA
         pages=pages,
         source_sha256=ir.sha256,
         source_name=ir.file_name,
+        source_type=getattr(ir, "source_type", None) or "pdf",
         warnings=warnings,
     )
 
@@ -225,6 +229,7 @@ def plan_from_payload(payload: dict[str, Any]) -> TextArtifactPlan:
         pages=pages,
         source_sha256=payload.get("source_sha256"),
         source_name=payload.get("source_name"),
+        source_type=str(payload.get("source_type") or "pdf"),
         encoding=str(payload.get("encoding") or "utf-8"),
         newline=str(payload.get("newline") or "lf"),
         page_separator=str(payload.get("page_separator") or "form_feed"),

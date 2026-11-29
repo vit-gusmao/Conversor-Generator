@@ -476,3 +476,30 @@ planejado é sempre o total real.
   identificados como parciais. Zero conteúdo útil é `failed`.
 - O TXT não recebe texto inventado para preencher páginas falhas: a ordem de
   leitura e os separadores continuam os mesmos.
+
+
+## Formatos de saída (plano 02)
+
+| Formato | Arquivo | Conteúdo |
+|---|---|---|
+| `txt` | `<doc>.txt` | Texto corrido por página |
+| `fields_xlsx` | `<doc>_campos.xlsx` | Planilha de campos: aba "Campos" (1 linha por registro, colunas = rótulos), "Campos (detalhe)", "Texto" |
+| `fields_csv` | `<doc>_campos.csv` | Aba "Campos" em CSV (perfil `excel_br` por padrão; `interoperable` opcional; `layout=long` exporta o detalhe) |
+| `xlsx` | `<doc>.xlsx` | Excel completo (workbook do resolver) |
+| `csv` | `<doc>.csv` / `<doc>_tabelas.zip` | Tabelas |
+
+### Regras de detecção de pares rótulo/valor (D6)
+
+- Separadores: `:`, `=`, traço cercado de espaços (` - `, ` – `, ` — `),
+  leader pontilhado (`Nome.........: José`), lacuna de tabulação, rótulo em
+  negrito sem separador e checkbox `( X ) Opção`.
+- Negativos: `10 - 20` e `2020 - 2021` são intervalos, não pares.
+- Rótulos conhecidos brasileiros (Nome, CPF, CNPJ, RG, CEP, Telefone,
+  Vencimento…) aumentam a confiança (`reason_codes: known_label`).
+- "Nome: José da Silva" vira a coluna **Nome** com a célula **José da Silva**
+  no `.xlsx` e no `.csv` de campos.
+- CPF/CNPJ/CEP/telefone sempre texto (zeros à esquerda preservados); fórmulas
+  (`=SOMA…`) neutralizadas; valores acima de 32.767 caracteres truncados com
+  o aviso `FIELD_VALUE_TRUNCATED`; sem campos, os arquivos saem com o aviso
+  `NO_FIELDS_DETECTED`.
+- Opção desconhecida em `POST /exports` → 400 `UNKNOWN_EXPORT_OPTION`.

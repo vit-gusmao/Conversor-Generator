@@ -12,6 +12,7 @@ import { QualityBadge, StatusBadge } from '@/components/status-badge';
 import { SheetPreview } from '@/components/sheet-preview';
 import { SheetSelector, type SheetCatalog } from '@/components/sheet-selector';
 import { ResultActions } from '@/components/result-actions';
+import { FieldsPreview } from '@/components/fields-preview';
 import { ResultSummaryLine } from '@/components/result-summary';
 import { isTerminal } from '@pdf2x/contracts';
 
@@ -268,6 +269,21 @@ export function ResultPage() {
               runId={overview.run_id}
             />
           )}
+        </CardContent>
+      </Card>
+
+      {/* P2-T7: prévia da planilha de campos (tabela larga). */}
+      <Card>
+        <CardHeader className="pb-3">
+          <CardTitle className="flex flex-wrap items-center justify-between gap-2">
+            Campos
+            <span className="text-xs text-muted-2">
+              "Rótulo: valor" vira coluna na planilha de campos
+            </span>
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="pt-0">
+          <FieldsPreview conversionId={id} layout="wide" />
         </CardContent>
       </Card>
 
