@@ -167,6 +167,8 @@ class Settings(BaseSettings):
     ocr_vlm_max_concurrent: int = Field(default=1, alias="OCR_VLM_MAX_CONCURRENT")
     #: P6-D4: clients determinísticos para testes/e2e; recusado no build empacotado.
     ollama_fake: bool = Field(default=False, alias="OLLAMA_FAKE")
+    #: Set by the desktop entry for packaged runs; fakes refuse it (P6-D4).
+    packaged_runtime: bool = Field(default=False, alias="PACKAGED_RUNTIME")
 
     # -- layout: PP-DocLayoutV3 --------------------------------------------
     layout_model_dir: str = Field(default="", alias="LAYOUT_MODEL_DIR")
