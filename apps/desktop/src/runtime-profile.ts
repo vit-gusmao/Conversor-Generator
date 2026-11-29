@@ -72,13 +72,15 @@ export function defaultProfile(dataDir: string | null = null, workDir: string | 
     models_dir: null,
     ocr: {
       enabled: true,
-      model: 'glm-ocr:latest',
+      // Plano 01: o modelo antigo (glm-ocr) foi descontinuado; perfis antigos
+      // migram em `mergeProfile` com um aviso (P1-T10).
+      model: 'openbmb/minicpm-ocr1.0:f16',
       endpoint_host: '127.0.0.1',
       endpoint_port: 11434,
     },
     assistant: {
       enabled: false,
-      model: 'qwen3.5:4b',
+      model: 'qwen3.5:9b-q4_K_M',
       endpoint_host: '127.0.0.1',
       endpoint_port: 11434,
       context_tokens: 8192,
@@ -169,6 +171,43 @@ export class ProfileStore {
     renameSync(staging, this.filePath);
     return stamped;
   }
+}
+
+/** Modelos descontinuados (plano 01 D1 / plano 05 D1) e seus substitutos. */
+const DEPRECATED_MODEL_MIGRATIONS: Record<string, string> = {
+  'glm-ocr:latest': 'openbmb/minicpm-ocr1.0:f16',
+  'glm-ocr': 'openbmb/minicpm-ocr1.0:f16',
+  'qwen3.5:4b': 'qwen3.5:9b-q4_K_M',
+  'nomic-embed-text': 'qwen3.5:9b-q4_K_M',
+};
+
+/** True for any `glm-ocr*` / `gemma*` tag (plan validator mirrors this). */
+export function isDeprecatedOcrModel(model: string | null | undefined): boolean {
+  const value = (model || '').toLowerCase();
+  return value.startsWith('glm-ocr') || value.startsWith('gemma');
+}
+
+/**
+ * Migrates deprecated model tags in place. The caller surfaces the warning
+ * ("Modelo de OCR antigo descartado; usando MiniCPM-OCR") via the migration
+ * notice list, so the profile on disk is rewritten once and stays correct.
+ */
+export function migrateDeprecatedModels(profile: RuntimeProfile): {
+  profile: RuntimeProfile;
+  notices: string[];
+} {
+  const notices: string[] = [];
+  const ocrModel = profile.ocr.model;
+  if (ocrModel && (DEPRECATED_MODEL_MIGRATIONS[ocrModel.toLowerCase()] || isDeprecatedOcrModel(ocrModel))) {
+    profile.ocr.model = DEPRECATED_MODEL_MIGRATIONS[ocrModel.toLowerCase()] ?? 'openbmb/minicpm-ocr1.0:f16';
+    notices.push('Modelo de OCR antigo descartado; usando MiniCPM-OCR');
+  }
+  const assistantModel = profile.assistant.model;
+  if (assistantModel && DEPRECATED_MODEL_MIGRATIONS[assistantModel.toLowerCase()]) {
+    profile.assistant.model = DEPRECATED_MODEL_MIGRATIONS[assistantModel.toLowerCase()];
+    notices.push('Modelo do assistente antigo descartado; usando qwen3.5:9b-q4_K_M');
+  }
+  return { profile, notices };
 }
 
 export function mergeProfile(base: RuntimeProfile, patch: Partial<RuntimeProfile>): RuntimeProfile {

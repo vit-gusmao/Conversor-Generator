@@ -241,7 +241,27 @@ export async function runGgufImport(options: GgufImportOptions): Promise<GgufImp
   return { tag: options.plan.tag, exitCode };
 }
 
-/** Digest of a tag, used in checkpoint fingerprints. */
+/**
+ * Digest of a tag, used in checkpoint fingerprints.
+ *
+ * The comparison is namespace-exact (plano 01/P1-T10): `minicpm-ocr1.0:f16`
+ * bare does NOT match `openbmb/minicpm-ocr1.0:f16` — Ollama treats a bare
+ * name as `name:latest` under the SAME namespace only.
+ */
+export function modelTagMatches(installed: string | null | undefined, wanted: string | null | undefined): boolean {
+  const normalize = (name: string | null | undefined): string => {
+    const cleaned = (name || '').trim().toLowerCase();
+    if (!cleaned) return '';
+    const slash = cleaned.lastIndexOf('/');
+    const namespace = slash >= 0 ? cleaned.slice(0, slash) : '';
+    let last = slash >= 0 ? cleaned.slice(slash + 1) : cleaned;
+    if (!last.includes(':')) last = `${last}:latest`;
+    return namespace ? `${namespace}/${last}` : last;
+  };
+  const current = normalize(installed);
+  return Boolean(current) && current === normalize(wanted);
+}
+
 export async function tagDigest(
   baseUrl: string,
   tag: string,
@@ -251,7 +271,7 @@ export async function tagDigest(
     const response = await fetchImpl(`${baseUrl}/api/tags`);
     if (!response.ok) return null;
     const payload = (await response.json()) as { models?: Array<{ name?: string; digest?: string }> };
-    const match = (payload.models ?? []).find((item) => item.name === tag);
+    const match = (payload.models ?? []).find((item) => modelTagMatches(item.name, tag));
     return match?.digest ?? null;
   } catch {
     return null;

@@ -148,7 +148,7 @@ class ImageConversionPipeline:
                     "em texto sem reconhecimento.",
                     retryable=False,
                     detail=(
-                        "Instale glm-ocr via Ollama, rapidocr-onnxruntime ou tesseract."
+                        "Instale openbmb/minicpm-ocr1.0:f16 via Ollama, rapidocr-onnxruntime ou tesseract."
                     ),
                 )
 

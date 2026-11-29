@@ -156,6 +156,10 @@ class Settings(BaseSettings):
     # -- OCR: MiniCPM-OCR via Ollama (visão, GPU) ---------------------------
     # O modelo híbrido obrigatório (plano 01). O validador rejeita os
     # modelos descontinuados (glm-ocr*, gemma*) com OCR_MODEL_DEPRECATED.
+    #: Interruptor do pipeline híbrido (perfil desktop). O padrão é ligado;
+    #: desligado, páginas digitalizadas falham com aviso explícito (nunca
+    #: degradam silenciosamente). Não aparece na UI web (plano 01/D2).
+    ocr_vlm_enabled: bool = Field(default=True, alias="OCR_VLM_ENABLED")
     ocr_vlm_model: str = Field(default="openbmb/minicpm-ocr1.0:f16", alias="OCR_VLM_MODEL")
     ocr_vlm_host: str = Field(default="127.0.0.1", alias="OCR_VLM_HOST")
     ocr_vlm_port: int = Field(default=11434, alias="OCR_VLM_PORT")

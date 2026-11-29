@@ -583,7 +583,7 @@ class ConversionPipeline:
         # only for internal tests (plano 01/D2).
         hybrid_doc = None
         hybrid = None
-        if self.options.ocr_enabled:
+        if self.options.ocr_enabled and settings.ocr_vlm_enabled:
             _hybrid_preflight()
             from engine.hybrid.page_processor import HybridPageProcessor
             from engine.hybrid.render import open_document

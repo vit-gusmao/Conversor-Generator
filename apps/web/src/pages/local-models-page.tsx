@@ -15,6 +15,7 @@ import { PageHeader } from '@/components/layout/page-header';
 import { EmptyBlock } from '@/components/layout/states';
 import { useEnsureSession } from '@/hooks/use-session';
 import { desktopBridge, pickModelResource } from '@/lib/platform';
+import { isDeprecatedOcrModel } from '@/lib/model-tags';
 import { explainError } from '@/lib/errors';
 import { toast } from '@/stores/ui';
 
@@ -62,10 +63,17 @@ interface Draft {
 
 const DEFAULT_DRAFT: Draft = {
   mode: 'external',
-  ocr: { enabled: true, model: 'glm-ocr:latest', endpoint_host: '127.0.0.1', endpoint_port: 11434 },
+  // Plano 01/P1-T10: MiniCPM-OCR é o padrão; tags descontinuadas são
+  // sinalizadas no formulário (mesma regra do validador do motor).
+  ocr: {
+    enabled: true,
+    model: 'openbmb/minicpm-ocr1.0:f16',
+    endpoint_host: '127.0.0.1',
+    endpoint_port: 11434,
+  },
   assistant: {
     enabled: false,
-    model: 'qwen3.5:4b',
+    model: 'qwen3.5:9b-q4_K_M',
     endpoint_host: '127.0.0.1',
     endpoint_port: 11434,
     context_tokens: 8192,
@@ -308,7 +316,7 @@ export function LocalModelsPage() {
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
-            <ScanEye className="h-4 w-4" aria-hidden /> GLM-OCR
+            <ScanEye className="h-4 w-4" aria-hidden /> OCR (MiniCPM visão)
           </CardTitle>
         </CardHeader>
         <CardContent className="grid gap-3 sm:grid-cols-2">
@@ -328,8 +336,17 @@ export function LocalModelsPage() {
             <Input
               value={draft.ocr.model}
               onChange={(event) => setDraft({ ...draft, ocr: { ...draft.ocr, model: event.target.value } })}
-              placeholder="glm-ocr:latest"
+              placeholder="openbmb/minicpm-ocr1.0:f16"
+              aria-invalid={isDeprecatedOcrModel(draft.ocr.model) || undefined}
             />
+            {isDeprecatedOcrModel(draft.ocr.model) ? (
+              <p className="text-xs text-danger" role="alert">
+                Modelo descontinuado. Use openbmb/minicpm-ocr1.0:f16.
+              </p>
+            ) : null}
+            <p className="text-xs text-muted">
+              OLLAMA_MAX_LOADED_MODELS=1: OCR e assistente se revezam.
+            </p>
           </div>
           <div className="space-y-1">
             <span className="text-sm font-medium">Endpoint</span>
@@ -345,7 +362,7 @@ export function LocalModelsPage() {
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
-            <Bot className="h-4 w-4" aria-hidden /> Assistente (LLM do RAG)
+            <Bot className="h-4 w-4" aria-hidden /> Assistente (qwen3.5:9b, sem RAG)
           </CardTitle>
         </CardHeader>
         <CardContent className="grid gap-3 sm:grid-cols-2">
@@ -370,7 +387,7 @@ export function LocalModelsPage() {
               onChange={(event) =>
                 setDraft({ ...draft, assistant: { ...draft.assistant, model: event.target.value } })
               }
-              placeholder="qwen3.5:4b"
+              placeholder="qwen3.5:9b-q4_K_M"
             />
           </div>
           <div className="space-y-1">

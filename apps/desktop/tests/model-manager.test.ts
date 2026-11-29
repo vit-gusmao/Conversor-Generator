@@ -102,9 +102,9 @@ describe('tagDigest', () => {
   it('returns the digest of the selected tag', async () => {
     const fetchImpl = vi.fn().mockResolvedValue({
       ok: true,
-      json: async () => ({ models: [{ name: 'glm-ocr:latest', digest: 'sha256:abc' }] }),
+      json: async () => ({ models: [{ name: 'openbmb/minicpm-ocr1.0:f16', digest: 'sha256:abc' }] }),
     }) as unknown as typeof fetch;
-    expect(await tagDigest('http://127.0.0.1:11434', 'glm-ocr:latest', fetchImpl)).toBe('sha256:abc');
+    expect(await tagDigest('http://127.0.0.1:11434', 'openbmb/minicpm-ocr1.0:f16', fetchImpl)).toBe('sha256:abc');
   });
 
   it('returns null when the runtime is unreachable', async () => {

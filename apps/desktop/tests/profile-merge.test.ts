@@ -39,7 +39,7 @@ describe('mergeDraft (F5: null-safe merge)', () => {
     });
     expect(merged.ollama_path).toBe('E:/ollama.exe');
     expect(merged.ocr.enabled).toBe(false);
-    expect(merged.ocr.model).toBe('glm-ocr:latest'); // undefined never overwrites
+    expect(merged.ocr.model).toBe('openbmb/minicpm-ocr1.0:f16'); // undefined never overwrites
     expect(merged.ocr.endpoint_port).toBe(11500);
     expect(merged.assistant).toEqual(saved.assistant);
   });

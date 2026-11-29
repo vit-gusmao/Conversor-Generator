@@ -303,23 +303,24 @@ for /f "skip=1 usebackq tokens=*" %%H in (`certutil -hashfile "%PYPROJECT%" SHA2
 set "PYPROJECT_HASH=%PYPROJECT_HASH: =%"
 exit /b 0
 
-rem GLM-OCR: informativo, nunca bloqueia a inicializacao.
+rem MiniCPM-OCR (plano 01): informativo, nunca bloqueia a inicializacao.
 :check_ocr
-echo Verificando o motor de OCR (GLM-OCR no Ollama)...
+echo Verificando o motor de OCR (MiniCPM-OCR no Ollama)...
 where ollama >nul 2>&1
 if errorlevel 1 goto ocr_missing
 ollama list >"%TEMP%\pdf2x_ollama.txt" 2>nul
 if errorlevel 1 goto ocr_down
-findstr /I /C:"glm-ocr" "%TEMP%\pdf2x_ollama.txt" >nul 2>&1
+findstr /I /C:"openbmb/minicpm-ocr1.0" "%TEMP%\pdf2x_ollama.txt" >nul 2>&1
 if errorlevel 1 goto ocr_nomodel
 del "%TEMP%\pdf2x_ollama.txt" >nul 2>&1
-echo         GLM-OCR pronto. Paginas digitalizadas serao reconhecidas na GPU.
+echo         MiniCPM-OCR pronto. Paginas digitalizadas serao reconhecidas na GPU.
+echo         OLLAMA_MAX_LOADED_MODELS=1: OCR e assistente se revezam.
 echo.
 exit /b 0
 
 :ocr_missing
 echo [aviso] Ollama nao encontrado no PATH.
-echo         Instale em https://ollama.com e rode: ollama pull glm-ocr:latest
+echo         Instale em https://ollama.com e rode: ollama pull openbmb/minicpm-ocr1.0:f16
 echo         Sem ele, paginas digitalizadas nao serao reconhecidas.
 echo.
 exit /b 0
@@ -333,8 +334,10 @@ exit /b 0
 
 :ocr_nomodel
 del "%TEMP%\pdf2x_ollama.txt" >nul 2>&1
-echo [aviso] O modelo glm-ocr nao esta instalado no Ollama.
-echo         Rode: ollama pull glm-ocr:latest
+echo [aviso] O modelo openbmb/minicpm-ocr1.0:f16 nao esta instalado no Ollama.
+echo         Rode: ollama pull openbmb/minicpm-ocr1.0:f16
+echo         O modelo de layout (PP-DocLayoutV3) tambem e necessario:
+echo         pdf2x models install-layout --from-dir PASTA
 echo.
 exit /b 0
 

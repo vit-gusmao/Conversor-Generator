@@ -93,13 +93,15 @@ function webDistDir(): string {
 
 /** Profile-derived environment for the backend (models, OCR, assistant). */
 function profileEnvironment(profile: RuntimeProfile): Record<string, string> {
+  // P1-T10: only OCR_VLM_* is emitted — the deprecated GLMOCR_* keys have no
+  // aliases in the engine config.
   return {
     AUTOMATION_EXECUTOR_ENABLED: 'true',
     OLLAMA_MODE: profile.mode,
-    GLMOCR_ENABLED: String(profile.ocr.enabled),
-    GLMOCR_HOST: profile.ocr.endpoint_host,
-    GLMOCR_PORT: String(profile.ocr.endpoint_port),
-    GLMOCR_MODEL: profile.ocr.model ?? '',
+    OCR_VLM_ENABLED: String(profile.ocr.enabled),
+    OCR_VLM_HOST: profile.ocr.endpoint_host,
+    OCR_VLM_PORT: String(profile.ocr.endpoint_port),
+    OCR_VLM_MODEL: profile.ocr.model ?? '',
     ASSISTANT_ENABLED: String(profile.assistant.enabled),
     ASSISTANT_HOST: profile.assistant.endpoint_host,
     ASSISTANT_PORT: String(profile.assistant.endpoint_port),

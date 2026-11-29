@@ -30,8 +30,8 @@ describe('ProfileStore', () => {
     const store = new ProfileStore(tempDir());
     const profile = store.read();
     expect(profile.mode).toBe('external');
-    expect(profile.ocr.model).toBe('glm-ocr:latest');
-    expect(profile.assistant.model).toBe('qwen3.5:4b');
+    expect(profile.ocr.model).toBe('openbmb/minicpm-ocr1.0:f16');
+    expect(profile.assistant.model).toBe('qwen3.5:9b-q4_K_M');
     expect(profile.preferences.close_to_tray).toBe(true);
     expect(profile.preferences.launch_at_login).toBe(false);
   });
