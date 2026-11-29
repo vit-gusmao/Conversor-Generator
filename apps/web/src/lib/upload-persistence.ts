@@ -20,7 +20,7 @@ export interface PersistedUploadItem {
   clientItemId: string;
   filename: string;
   size: number;
-  kind: 'pdf' | 'image';
+  kind: 'pdf' | 'image' | 'spreadsheet';
   options: ConversionOptionsV2;
   state: PersistedUploadState;
   uploadId?: string;

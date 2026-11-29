@@ -67,6 +67,19 @@ function imageFormatFor(extension: string): string | null {
 }
 
 /**
+ * Single source of truth for the client-side document kind (P6-A3): the same
+ * rule that `validateDocumentFile` applies, so a `.xlsx` queue item is a
+ * spreadsheet everywhere instead of falling back to "image".
+ */
+export function documentKindFromName(name: string): 'pdf' | 'image' | 'spreadsheet' {
+  const extension = extensionOf(name);
+  if (extension === 'pdf') return 'pdf';
+  if (imageFormatFor(extension) !== null) return 'image';
+  if ((SPREADSHEET_EXTENSIONS as readonly string[]).includes(extension)) return 'spreadsheet';
+  return 'image';
+}
+
+/**
  * Client-side gate before upload. The API remains the source of truth, but
  * this avoids wasting a request and gives immediate, accessible feedback.
  */

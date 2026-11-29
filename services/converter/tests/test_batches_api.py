@@ -358,6 +358,22 @@ def test_image_item_only_accepts_txt(api_client):
     assert accepted.json()["item"]["available_formats"] == ["txt"]
 
 
+def test_spreadsheet_item_is_reported_as_spreadsheet(api_client):
+    """P6-A3: a spreadsheet item keeps its kind and spreadsheet formats."""
+    device = "dev_sheet_item"
+    batch = _create_batch(api_client, device, "key-sheet").json()
+    accepted = _register(api_client, device, batch["batch_id"], "sheet-1", "tabela.xlsx", 200)
+    assert accepted.status_code == 201, accepted.text
+    item = accepted.json()["item"]
+    assert item["kind"] == "spreadsheet"
+    assert item["available_formats"] == ["xlsx", "txt", "csv"]
+
+    listing = api_client.get(
+        f"/api/v1/batches/{batch['batch_id']}/items", headers=_headers(device)
+    ).json()
+    assert listing["items"][0]["kind"] == "spreadsheet"
+
+
 def test_abort_removes_parts_and_marks_the_item(api_client, pdf_paths):
     device = "dev_abort"
     batch = _create_batch(api_client, device, "key-abort").json()

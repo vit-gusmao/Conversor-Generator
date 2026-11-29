@@ -11,6 +11,7 @@
 import { create } from 'zustand';
 import type { ConversionOptionsV2 } from '@pdf2x/contracts';
 import { defaultConversionOptions } from '@pdf2x/contracts';
+import { documentKindFromName } from '@/lib/validate-file';
 import {
   loadPersistedUploads,
   savePersistedUploads,
@@ -20,12 +21,14 @@ import {
 
 export type UploadItemState = PersistedUploadState;
 
+export type UploadItemKind = 'pdf' | 'image' | 'spreadsheet';
+
 export interface UploadItem {
   clientItemId: string;
   file?: File;
   filename: string;
   size: number;
-  kind: 'pdf' | 'image';
+  kind: UploadItemKind;
   options: ConversionOptionsV2;
   state: UploadItemState;
   uploadId?: string;
@@ -65,8 +68,10 @@ function newClientItemId(): string {
     .slice(2, 8)}`;
 }
 
-function kindFromName(name: string): 'pdf' | 'image' {
-  return /\.pdf$/i.test(name.trim()) ? 'pdf' : 'image';
+function kindFromName(name: string): UploadItemKind {
+  // P6-A3: one shared rule with the pre-upload validator, so a spreadsheet
+  // keeps its kind instead of degrading to "image".
+  return documentKindFromName(name);
 }
 
 function cloneOptions(options: ConversionOptionsV2): ConversionOptionsV2 {
@@ -79,10 +84,12 @@ function cloneOptions(options: ConversionOptionsV2): ConversionOptionsV2 {
   };
 }
 
-function optionsForKind(defaults: ConversionOptionsV2, kind: 'pdf' | 'image'): ConversionOptionsV2 {
-  const base = cloneOptions(defaults ?? defaultConversionOptions(kind));
+function optionsForKind(defaults: ConversionOptionsV2, kind: UploadItemKind): ConversionOptionsV2 {
+  const base = cloneOptions(defaults ?? defaultConversionOptions('pdf'));
   // An image can only be delivered as TXT; asking for xlsx/csv is a 400.
   if (kind === 'image') return { ...base, target_formats: ['txt'] };
+  // A spreadsheet keeps the spreadsheet formats (fields_* join the menu in P2).
+  if (kind === 'spreadsheet') return { ...base, target_formats: ['xlsx', 'txt', 'csv'] };
   return base;
 }
 

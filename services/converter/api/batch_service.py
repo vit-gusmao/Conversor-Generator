@@ -297,7 +297,7 @@ def item_payload(
 ) -> dict[str, Any]:
     status = effective_item_status(item, conversion_status)
     options = item.options_json if isinstance(item.options_json, dict) else {}
-    kind = item.kind if item.kind in {"pdf", "image"} else "unknown"
+    kind = item.kind if item.kind in {"pdf", "image", "spreadsheet"} else "unknown"
     available: list[str] = ["txt"] if kind == "image" else ["xlsx", "txt", "csv"]
     if isinstance(options.get("target_formats"), list) and options["target_formats"]:
         available = [str(value) for value in options["target_formats"]]

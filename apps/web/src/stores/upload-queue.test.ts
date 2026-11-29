@@ -48,6 +48,21 @@ describe('useUploadQueue', () => {
     expect(imageItem?.options.target_formats).toEqual(['txt']);
   });
 
+  it('P6-A3: recognizes a spreadsheet instead of treating it as an image', () => {
+    const sheet = new File(['col;a\n1;2'], 'tabela.csv', { type: 'text/csv' });
+    const xlsx = new File(['PK'], 'tabela.xlsx', {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+    useUploadQueue.getState().enqueueFiles([sheet, xlsx], PDF_OPTIONS);
+
+    const items = useUploadQueue.getState().items;
+    for (const item of items) {
+      expect(item.kind).toBe('spreadsheet');
+      // Fase A: spreadsheet targets the spreadsheet formats (fields_* join in P2).
+      expect(item.options.target_formats).toEqual(['xlsx', 'txt', 'csv']);
+    }
+  });
+
   it('keeps same-name files with different sizes as distinct items', () => {
     useUploadQueue
       .getState()

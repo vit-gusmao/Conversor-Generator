@@ -7,6 +7,7 @@ import { isTerminalItemStatus } from '@pdf2x/contracts';
 import {
   ArrowRight,
   FileImage,
+  FileSpreadsheet,
   FileText,
   Loader2,
   PackageCheck,
@@ -344,7 +345,7 @@ export function BatchPage() {
           <>
             <ul className="space-y-2" aria-label="Arquivos do lote">
               {visibleItems.map((item) => {
-                const Icon = item.kind === 'image' ? FileImage : FileText;
+                const Icon = item.kind === 'image' ? FileImage : item.kind === 'spreadsheet' ? FileSpreadsheet : FileText;
                 const pagesTotal = item.pages_total ?? 0;
                 const pagesCompleted = item.pages_completed ?? 0;
                 const pagePercent = pagesTotal > 0 ? (pagesCompleted / pagesTotal) * 100 : 0;
@@ -361,7 +362,7 @@ export function BatchPage() {
                         <div className="min-w-0 flex-1 space-y-1">
                           <p className="truncate text-sm font-medium text-foreground">{item.filename}</p>
                           <p className="text-xs text-muted-2">
-                            {formatBytes(item.size_bytes)} · {item.kind === 'image' ? 'imagem' : 'PDF'}
+                            {formatBytes(item.size_bytes)} · {item.kind === 'image' ? 'imagem' : item.kind === 'spreadsheet' ? 'Planilha' : 'PDF'}
                             {item.phase ? ` · ${item.phase}` : ''}
                             {item.pages_total !== null
                               ? ` · ${formatNumber(item.pages_completed ?? 0)}/${formatNumber(item.pages_total)} páginas`
