@@ -14,6 +14,8 @@ import threading
 from collections.abc import Callable
 from typing import Any
 
+from sqlalchemy.exc import OperationalError
+
 from config import settings
 
 from .repository import HEARTBEAT_SECONDS, JobLease, JobRepository
@@ -70,9 +72,23 @@ class DurableScheduler:
 
     # -- loop --------------------------------------------------------------
     def _loop(self) -> None:
+        # P6-D3/BE-08: on the very first boot the scheduler thread can race the
+        # schema creation. A missing table is a normal, transient state — wait
+        # a second silently instead of spamming an exception log.
+        schema_warning_done = False
         while not self._stop.is_set():
             try:
                 self.dispatch_available()
+            except OperationalError as exc:
+                if "no such table" in str(exc).lower():
+                    if not schema_warning_done:
+                        logger.warning(
+                            "scheduler aguardando a criacao do esquema (primeira inicializacao)"
+                        )
+                        schema_warning_done = True
+                    self._stop.wait(1.0)
+                    continue
+                logger.exception("scheduler dispatch failed")
             except Exception:  # noqa: BLE001 - the loop must never die
                 logger.exception("scheduler dispatch failed")
             self._wake.wait(self.poll_seconds)
