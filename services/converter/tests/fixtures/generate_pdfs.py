@@ -326,6 +326,73 @@ def hybrid_page(path: Path) -> None:
     image_path.unlink(missing_ok=True)
 
 
+
+def form_kv_page(path: Path) -> None:
+    """P1-T2: native label/value pairs plus an embedded PNG with its own text."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    image = Image.new("RGB", (700, 240), "white")
+    draw = ImageDraw.Draw(image)
+    try:
+        font = ImageFont.truetype("arial.ttf", 30)
+    except Exception:  # noqa: BLE001
+        font = ImageFont.load_default()
+    draw.text((40, 80), "Telefone: (11) 99999-0000", fill="black", font=font)
+    image_path = path.with_suffix(".png")
+    image.save(image_path)
+
+    from reportlab.lib.utils import ImageReader
+
+    c = _canvas(path)
+    _line(c, 72, 760, "Nome: José da Silva")
+    _line(c, 72, 730, "CPF: 123.456.789-00")
+    _line(c, 72, 700, "Data de nascimento: 01/02/1980")
+    c.drawImage(ImageReader(str(image_path)), 72, HEIGHT - 420, width=420, height=144)
+    c.showPage()
+    c.save()
+    image_path.unlink(missing_ok=True)
+
+
+def cid_font_page(path: Path) -> None:
+    """P1-T2: text drawn with a glyphless font (cid markers, unreadable layer)."""
+    c = _canvas(path)
+    # Helvetica with custom encoding tricks are unreliable; draw raw bytes via
+    # a Type1 base-14 mapping so the extractor sees unmapped glyphs.
+    c.saveState()
+    try:
+        c.setFont("ZapfDingbats", 12)
+        c.drawString(72, 760, "()*+,")  # dingbats -> cid fallback
+    finally:
+        c.restoreState()
+    _line(c, 72, 700, "Documento com camada corrompida: 4707")
+    c.showPage()
+    c.save()
+
+
+def embedded_rotated_image_page(path: Path) -> None:
+    """P1-T2: an embedded image rotated 90 degrees with text inside."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    image = Image.new("RGB", (240, 700), "white")
+    draw = ImageDraw.Draw(image)
+    try:
+        font = ImageFont.truetype("arial.ttf", 30)
+    except Exception:  # noqa: BLE001
+        font = ImageFont.load_default()
+    draw.text((40, 300), "Rodape girado", fill="black", font=font)
+    rotated = image.rotate(90, expand=True)
+    image_path = path.with_suffix(".png")
+    rotated.save(image_path)
+
+    from reportlab.lib.utils import ImageReader
+
+    c = _canvas(path)
+    _line(c, 72, 760, "Pagina com imagem girada")
+    c.drawImage(ImageReader(str(image_path)), 72, HEIGHT - 420, width=420, height=144)
+    c.showPage()
+    c.save()
+    image_path.unlink(missing_ok=True)
+
 def mixed_native_scan(path: Path) -> None:
     """Page 1 has a real text layer; page 2 is an image only (no OCR layer)."""
     from PIL import Image, ImageDraw, ImageFont
@@ -399,6 +466,9 @@ BUILDERS = {
     "rotated_page": rotated_page,
     "scanned_page": scanned_page,
     "hybrid_page": hybrid_page,
+    "form_kv_page": form_kv_page,
+    "cid_font_page": cid_font_page,
+    "embedded_rotated_image_page": embedded_rotated_image_page,
     "mixed_native_scan": mixed_native_scan,
     "native_plus_blank": native_plus_blank,
     "encrypted_pdf": encrypted_pdf,
