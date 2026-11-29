@@ -1,10 +1,11 @@
-"""Rasterisation for OCR.
+"""Rasterisation for OCR (PyMuPDF, plano 01/D4).
 
-The rendered bitmap is strictly temporary: it exists in memory (or in a temp
-file during a single worker invocation) and is never attached to the workbook.
-`pypdfium2` renders the page as *displayed*, i.e. with `/Rotate` applied, which
-keeps OCR boxes in the same visual coordinate space used by the native
-extractor.
+The rendered bitmap is strictly temporary: it exists in memory and is never
+attached to the workbook. PyMuPDF renders the page as *displayed* — the
+embedded ``/Rotate`` is applied — which keeps OCR boxes in the same visual
+coordinate space used by the native extractors. The hybrid pipeline opens the
+document once per run via ``engine.hybrid.render.open_document``; the
+module-level helpers keep accepting bytes/paths for compatibility.
 """
 
 from __future__ import annotations
@@ -100,11 +101,13 @@ def _unrotate_bbox(
 
 
 def _open_document(source: bytes | str | Path):
-    import pypdfium2 as pdfium
+    """Open with PyMuPDF; callers doing many pages should pass `doc=` instead
+    of reopening per page (plano 01/D4)."""
+    import pymupdf
 
     if isinstance(source, (str, Path)):
-        return pdfium.PdfDocument(str(source))
-    return pdfium.PdfDocument(io.BytesIO(source))
+        return pymupdf.open(str(source))
+    return pymupdf.open(stream=source, filetype="pdf")
 
 
 def render_page(
@@ -113,22 +116,38 @@ def render_page(
     *,
     dpi: int | None = None,
     max_pixels: int | None = None,
+    doc: "object | None" = None,
 ) -> RasterPage:
-    """Render a single page (0-based index) to a PIL image."""
+    """Render a single page (0-based index) to a PIL image.
+
+    Pass `doc=` (an already open `pymupdf.Document`) to avoid reopening the
+    file for every page — the hybrid processor does exactly that.
+    """
+    import pymupdf
+
     dpi = dpi or settings.converter_render_dpi
     max_pixels = max_pixels or settings.converter_ocr_max_pixels
-    pdf = _open_document(source)
+    owned = None
     try:
-        page = pdf[page_index]
-        width_pt, height_pt = page.get_size()
+        if doc is None:
+            owned = _open_document(source)
+            page = owned[page_index]
+        else:
+            page = doc.load_page(page_index)
+        rect = page.rect
+        width_pt, height_pt = rect.width, rect.height
         scale = dpi / 72.0
         if width_pt * height_pt * scale * scale > max_pixels:
             # Downscale instead of refusing: OCR on a slightly smaller raster is
             # better than no text at all, and the audit records the effective DPI.
             scale = (max_pixels / max(1.0, width_pt * height_pt)) ** 0.5
             dpi = max(72, int(scale * 72))
-        bitmap = page.render(scale=scale)
-        image = bitmap.to_pil().convert("RGB")
+        pix = page.get_pixmap(
+            matrix=pymupdf.Matrix(scale, scale), alpha=False, colorspace=pymupdf.csRGB
+        )
+        from PIL import Image as _Image
+
+        image = _Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
         return RasterPage(
             page_number=page_index + 1,
             width_pt=width_pt,
@@ -138,7 +157,8 @@ def render_page(
             dpi=dpi,
         )
     finally:
-        pdf.close()
+        if owned is not None:
+            owned.close()
 
 
 def render_region(raster: RasterPage, bbox: BBox, padding: float = 3.0):
