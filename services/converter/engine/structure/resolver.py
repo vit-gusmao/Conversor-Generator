@@ -17,6 +17,7 @@ Rules applied here:
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field, replace
 
 from audit.events import EVT_SHEET_CREATED, AuditRecorder
@@ -161,12 +162,34 @@ def _block_lookup(ir: DocumentIR):
     for block in ir.all_blocks():
         by_page.setdefault(block.page_number, []).append(block)
 
-    def lookup(page_number: int | None, bbox: BBox | None) -> str | None:
+    def lookup(
+        page_number: int | None,
+        bbox: BBox | None,
+        source_text: str | None = None,
+    ) -> str | None:
         if page_number is None or bbox is None:
             return None
+        page_blocks = by_page.get(page_number, [])
+        if source_text is not None:
+            # Table cell boxes may cover a whole column and therefore overlap a
+            # row-level source block by too little area for the geometric
+            # threshold below. In that case, retain provenance only when the
+            # cell's text matches exactly one intersecting source block. The
+            # same text may occur more than once inside that block; the block
+            # remains the source identity for each matching cell.
+            matches = [
+                block
+                for block in page_blocks
+                if bbox.overlap_area(block.bbox) > 0.0
+                and _source_text_occurrences(block.text, source_text) > 0
+            ]
+            if len(matches) != 1:
+                return None
+            return matches[0].element_id or None
+
         best: TextBlock | None = None
         best_score = 0.0
-        for block in by_page.get(page_number, []):
+        for block in page_blocks:
             intersection = block.bbox.overlap_area(bbox)
             denominator = min(block.bbox.area, bbox.area)
             score = (intersection / denominator) if denominator > 0 else 0.0
@@ -176,6 +199,21 @@ def _block_lookup(ir: DocumentIR):
         return best.element_id if best is not None and best_score >= 0.4 else None
 
     return lookup
+
+
+def _normalized_source_text(value: str) -> str:
+    value = unicodedata.normalize("NFKC", value).casefold()
+    return " ".join(value.split())
+
+
+def _source_text_occurrences(block_text: str, cell_text: str) -> int:
+    """Count whole cell-text occurrences after Unicode/whitespace normalization."""
+    haystack = _normalized_source_text(block_text)
+    needle = _normalized_source_text(cell_text)
+    if not needle:
+        return 0
+    pattern = re.compile(r"(?<!\w)" + re.escape(needle) + r"(?!\w)")
+    return sum(1 for _ in pattern.finditer(haystack))
 
 
 def _build_record_sheets(
@@ -615,7 +653,7 @@ def _build_table_sheets(
                         header=headers[column_index],
                         record_id=None,
                         field_label=None,
-                        element_id=block_for(row_page, cell_bbox),
+                        element_id=block_for(row_page, cell_bbox, raw),
                         page_number=row_page,
                         bbox=cell_bbox,
                         table_id=table.table_id,
@@ -946,6 +984,7 @@ def _build_text_sheet(
                     number_format="#,##0",
                     element_id=block.element_id,
                     page_number=block.page_number,
+                    origin="generated",
                 ),
             ]
         )
@@ -991,6 +1030,7 @@ def _build_unclassified_sheet(ir: DocumentIR, used_names: set[str]) -> SheetPlan
                     header="Página",
                     original=str(block.page_number),
                     number_format="#,##0",
+                    origin="generated",
                 ),
                 CellPlan(
                     value="Sem estrutura reconhecida",
@@ -999,6 +1039,7 @@ def _build_unclassified_sheet(ir: DocumentIR, used_names: set[str]) -> SheetPlan
                     header="Motivo",
                     original="Sem estrutura reconhecida",
                     number_format="@",
+                    origin="generated",
                 ),
             ]
         )

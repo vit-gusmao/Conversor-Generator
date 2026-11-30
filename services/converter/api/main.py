@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -24,6 +25,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from api.batch_routes import router as batch_router
+from api.chat_attachment_routes import router as chat_attachment_router
 from api.desktop_guard import DesktopHostGuard
 from api.internal_routes import router as internal_router
 from api.knowledge_routes import router as knowledge_router
@@ -73,7 +75,50 @@ async def lifespan(app: FastAPI):
         except Exception:  # noqa: BLE001
             logger.exception("automation loop failed to start")
 
+    bundle_expiry_stop = None
+    bundle_expiry_thread = None
+    bundle_dispatcher = None
+    if settings.converter_queue.lower() == "celery":
+        try:
+            from jobqueue.bundles import get_bundle_dispatcher
+
+            bundle_dispatcher = get_bundle_dispatcher()
+            bundle_dispatcher.start()
+        except Exception:  # noqa: BLE001
+            logger.exception("bundle scheduler failed to start")
+    bundle_expiry_stop = threading.Event()
+
+    def _expire_bundles() -> None:
+        from bundles.service import BundleService
+
+        while not bundle_expiry_stop.is_set():
+            try:
+                BundleService().expire_old()
+                if settings.runtime_mode == "standalone":
+                    from api.batch_service import BatchService
+
+                    BatchService().auto_seal_idle()
+            except Exception:  # noqa: BLE001 - expiry must not stop the API
+                logger.exception("bundle expiry scan failed")
+            bundle_expiry_stop.wait(60)
+
+    bundle_expiry_thread = threading.Thread(
+        target=_expire_bundles, name="pdf2x-bundle-expiry", daemon=True
+    )
+    bundle_expiry_thread.start()
+
     yield
+    if bundle_expiry_stop is not None:
+        bundle_expiry_stop.set()
+    if bundle_expiry_thread is not None:
+        bundle_expiry_thread.join(timeout=2.0)
+    if bundle_dispatcher is not None:
+        try:
+            from jobqueue.bundles import stop_bundle_dispatcher
+
+            stop_bundle_dispatcher()
+        except Exception:  # noqa: BLE001
+            pass
     if automation_loop is not None:
         try:
             automation_loop.stop()
@@ -161,8 +206,12 @@ def create_app() -> FastAPI:
 
     app.include_router(public_router)
     app.include_router(batch_router)
+    from api.bundle_routes import router as bundle_router
+
+    app.include_router(bundle_router)
     app.include_router(upload_router)
     app.include_router(knowledge_router)
+    app.include_router(chat_attachment_router)
     from api.schedule_routes import internal_router as schedule_internal_router
     from api.schedule_routes import router as schedule_router
     from api.source_routes import internal_router as source_internal_router

@@ -29,6 +29,7 @@ import { useEnsureSession } from '@/hooks/use-session';
 import { useConversionEvents } from '@/hooks/use-conversion-events';
 import { useElapsed } from '@/hooks/use-elapsed';
 import { explainError } from '@/lib/errors';
+import { isApiError } from '@/lib/api';
 import { formatBytes, formatDuration, formatNumber } from '@/lib/format';
 import { currentStageLabel, formatPercent, isSuccessful, overallProgress } from '@/lib/status';
 import { stageIndexForStatus } from '@pdf2x/contracts';
@@ -58,7 +59,11 @@ export function ConversionPage() {
     return (
       <div className="space-y-4">
         <ErrorBlock
-          title="Conversão não encontrada"
+          title={
+            isApiError(conversionQuery.error) && conversionQuery.error.status === 404
+              ? 'Conversão não encontrada'
+              : 'Não foi possível carregar a conversão'
+          }
           message={explainError(conversionQuery.error)}
           onRetry={() => void conversionQuery.refetch()}
         />
@@ -103,12 +108,15 @@ function LiveConversion({ conversion }: { conversion: Conversion }) {
   const lastEvent = stream.lastEvent;
   const currentEvent =
     lastEvent && (!lastEvent.run_id || lastEvent.run_id === currentRunId) ? lastEvent : null;
-  const status = currentEvent?.status ?? conversion.status;
-  const stage = currentEvent?.stage ?? conversion.stage;
-  const indeterminate = currentEvent
+  // A just-cancelled or otherwise terminal conversion is authoritative over
+  // the last non-terminal SSE event already buffered by the browser.
+  const conversionIsTerminal = isTerminal(conversion.status);
+  const status = conversionIsTerminal ? conversion.status : currentEvent?.status ?? conversion.status;
+  const stage = conversionIsTerminal ? conversion.stage : currentEvent?.stage ?? conversion.stage;
+  const indeterminate = !conversionIsTerminal && currentEvent
     ? currentEvent.progress_indeterminate
     : conversion.progress_indeterminate;
-  const reportedProgress = currentEvent?.progress ?? conversion.progress;
+  const reportedProgress = conversionIsTerminal ? conversion.progress : currentEvent?.progress ?? conversion.progress;
   const percent = overallProgress({ status, progress: reportedProgress }) * 100;
   const success = isSuccessful(status);
 
@@ -122,26 +130,24 @@ function LiveConversion({ conversion }: { conversion: Conversion }) {
   const cancelMutation = useCancelConversion(conversion.conversion_id);
   const retryMutation = useRetryConversion(conversion.conversion_id);
 
-  useEffect(() => {
-    if (!success) return undefined;
-    const timer = window.setTimeout(() => {
-      navigate(`${conversionUrl}/result`, { replace: true });
-    }, 1200);
-    return () => window.clearTimeout(timer);
-  }, [success, conversionUrl, navigate]);
-
   const error = conversion.error;
   const failed = status === 'failed' || status === 'cancelled';
   const stageIndex = stageIndexForStatus(status);
 
   async function handleCancel() {
     try {
-      await cancelMutation.mutateAsync(undefined);
-      toast({
-        title: 'Cancelamento solicitado',
-        description: 'A conversão será interrompida com segurança.',
-        variant: 'warning',
-      });
+      const response = await cancelMutation.mutateAsync(undefined);
+      toast(response.status === 'cancelled'
+        ? {
+            title: 'Conversão cancelada',
+            description: 'O motor confirmou o cancelamento.',
+            variant: 'warning',
+          }
+        : {
+            title: 'Cancelamento não confirmado',
+            description: 'O motor manteve o estado atual. A tela foi atualizada com a resposta da API.',
+            variant: 'error',
+          });
       await queryClient.invalidateQueries({
         queryKey: queryKeys.conversions.detail(conversion.conversion_id),
       });
@@ -236,7 +242,7 @@ function LiveConversion({ conversion }: { conversion: Conversion }) {
                   <p className="text-xs text-muted-2">Progresso</p>
                   <p
                     className="text-2xl font-semibold tabular-nums text-foreground"
-                    aria-live="polite"
+                    aria-live="off"
                   >
                     {indeterminate && active ? '—' : formatPercent(percent / 100)}
                   </p>
@@ -264,7 +270,7 @@ function LiveConversion({ conversion }: { conversion: Conversion }) {
           {failed ? (
             <Card className="border-danger/40">
               <CardHeader>
-                <CardTitle className="flex items-center gap-2 text-[#ffd0d0]">
+              <CardTitle className="flex items-center gap-2 text-danger">
                   <TriangleAlert className="size-4 text-danger" aria-hidden="true" />
                   {status === 'cancelled' ? 'Conversão cancelada' : 'A conversão falhou'}
                 </CardTitle>
@@ -281,14 +287,14 @@ function LiveConversion({ conversion }: { conversion: Conversion }) {
                   </Alert>
                 )}
                 <div className="flex flex-wrap gap-2">
-                  <Button onClick={handleRetry} disabled={retryMutation.isPending}>
+                  {error?.retryable === true ? <Button onClick={handleRetry} disabled={retryMutation.isPending}>
                     {retryMutation.isPending ? (
                       <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
                     ) : (
                       <RotateCcw aria-hidden="true" />
                     )}
                     Tentar novamente
-                  </Button>
+                  </Button> : null}
                   <Button asChild variant="secondary">
                     <Link to={`${conversionUrl}/audit`}>
                       <ShieldCheck aria-hidden="true" />
@@ -306,7 +312,7 @@ function LiveConversion({ conversion }: { conversion: Conversion }) {
           {success ? (
             <Alert variant="success" title={status === 'completed_with_warnings' ? 'Concluído com avisos' : 'Conversão concluída'}>
               <div className="flex flex-wrap items-center gap-2">
-                <span>Abrindo o resultado…</span>
+              <span>A conversão terminou. O resultado está pronto para ser consultado.</span>
                 <Button asChild size="sm" variant="secondary">
                   <Link to={`${conversionUrl}/result`}>Ver resultado agora</Link>
                 </Button>

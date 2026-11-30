@@ -14,7 +14,7 @@ from openpyxl import Workbook
 
 import sources.importer as importer_module
 from automation.executor import _is_transient
-from knowledge.repository import KnowledgeRepository
+from assistant.collections_repository import CollectionsRepository
 from models.db import get_session_factory
 from sources.gateway_submission import GatewaySubmissionError
 from sources.importer import ImportService
@@ -402,7 +402,7 @@ def test_deleted_origin_flags_its_head_on_the_next_full_import(api_client, tmp_p
     )
     assert service.run(first["id"], owner["id"])["status"] == "completed"
 
-    collection = KnowledgeRepository().create_collection(owner_id=owner["id"], name="Base")["collection_id"]
+    collection = CollectionsRepository().create_collection(owner_id=owner["id"], name="Base")["collection_id"]
     _seed_heads(owner["id"], source_id, collection, ["docs/a.xlsx", "docs/b.xlsx"])
 
     (root / "docs" / "b.xlsx").unlink()
@@ -425,7 +425,7 @@ def test_file_gone_mid_capture_flags_only_that_head(api_client, tmp_path: Path, 
         request={"options": {"schema_version": 3}}, idempotency_key=uuid.uuid4().hex,
     )
     assert service.run(first["id"], owner["id"])["status"] == "completed"
-    collection = KnowledgeRepository().create_collection(owner_id=owner["id"], name="Base")["collection_id"]
+    collection = CollectionsRepository().create_collection(owner_id=owner["id"], name="Base")["collection_id"]
     _seed_heads(owner["id"], source_id, collection, ["docs/a.xlsx", "docs/b.xlsx"])
 
     original = importer_module.capture_snapshot

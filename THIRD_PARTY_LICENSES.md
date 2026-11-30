@@ -18,7 +18,7 @@ e pelos demais módulos do produto local.
 | FastAPI / uvicorn / SQLAlchemy / pydantic | MIT/BSD | API e persistência | — |
 | Pillow | MIT-CMU | Decodificação de imagens, redimensionamento Lanczos | — |
 | OpenCV (`opencv-python-headless`) | Apache-2.0 | Pré-processamento de imagem para OCR (deskew, orientação) | — |
-| pytesseract / Tesseract OCR | Apache-2.0 / Apache-2.0 | Reconhecedor determinístico de fallback | Instalação manual do binário; nunca distribuído. |
+| pytesseract / Tesseract OCR | Apache-2.0 / Apache-2.0 | Adapter legado; não é fallback do pipeline público híbrido de PDF | Instalação manual do binário; nunca distribuído. |
 | Alembic | MIT | Migrações em série do banco local | — |
 | React / Vite / Tailwind / Radix / TanStack Query | MIT | Interface web | — |
 | Electron / electron-builder | MIT | Shell desktop | — |

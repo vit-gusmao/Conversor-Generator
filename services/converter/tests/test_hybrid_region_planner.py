@@ -49,6 +49,64 @@ def test_word_joins_region_by_center():
     assert [word.text for word in assignment["b"]] == ["B"]
 
 
+def test_word_outside_detected_regions_waits_for_residual_instead_of_nearest_box():
+    regions = [_region("small_crop", (50, 100, 480, 170), "table")]
+    words = [_word("Nome", 100, 80, 130, 90)]
+    assignment = assign_words_to_regions(words, regions)
+    assert assignment["small_crop"] == []
+    residuals = residual_regions(words, regions, (596.0, 847.0))
+    assert len(residuals) == 1
+    assert residuals[0].bbox_pt == (100, 80, 130, 90)
+
+    # A word whose box touches a detected region but whose center is outside
+    # also belongs in the residual lane, matching word assignment semantics.
+    partial_overlap = [_word("Nome", 35, 110, 55, 120)]
+    partial_residuals = residual_regions(partial_overlap, regions, (596.0, 847.0))
+    assert len(partial_residuals) == 1
+
+
+def test_clipped_table_layout_gets_full_page_table_ocr_and_no_figure_prompt():
+    from engine.hybrid.page_processor import add_full_page_quality_fallback
+
+    planner = RegionPlanner()
+    cropped = _region("small_table", (50, 105, 480, 170), "table")
+    image = EmbeddedImage(
+        xref=5,
+        bbox_pt=(0.0, 0.0, 596.0, 847.0),
+        transform=(596, 0, 0, 847, 0, 0),
+        width_px=1656,
+        height_px=2354,
+        png=b"full-image",
+    )
+    metadata = _word("Nome", 100, 80, 130, 90)
+    layout = add_full_page_quality_fallback(
+        [cropped], [image], page_size_pt=(596.0, 847.0),
+        native_quality=0.5, page_number=1,
+    )
+    plans, _coverage = planner.plan_page(
+        page_size_pt=(596.0, 847.0),
+        layout_regions=layout,
+        words=[metadata],
+        images=[image],
+        settings=_Settings(),
+    )
+    fallback = next(plan for plan in plans if plan.region.region_id == "quality_fallback_table_p001")
+    assert fallback.prompt_kind == "table"
+    assert metadata in fallback.native_words
+    body_text = _word("Corcordo", 100, 500, 150, 515)
+    plans, _coverage = planner.plan_page(
+        page_size_pt=(596.0, 847.0),
+        layout_regions=layout,
+        words=[metadata, body_text],
+        images=[image],
+        settings=_Settings(),
+    )
+    text_fallback = next(plan for plan in plans if plan.region.region_id == "quality_fallback_text_p001")
+    assert text_fallback.prompt_kind == "text"
+    assert body_text in text_fallback.native_words
+    assert not any(plan.region.source == "embedded_image" for plan in plans)
+
+
 def test_small_font_gets_more_zoom_than_title():
     settings = _Settings()
     small = [_word("x", 0, 0, 10, 8)]  # 8pt tall → xheight 4.4pt
@@ -68,6 +126,49 @@ def test_a4_region_with_body_text_is_tiled():
     assert len(tiles) > 1
     for x0, y0, x1, y1 in tiles:
         assert x1 > x0 and y1 > y0
+
+
+def test_large_fallback_region_tiles_respect_side_and_pixel_limits():
+    settings = _Settings()
+    bbox = (0.0, 333.0, 604.8, 848.88)
+    zoom = 5.36
+
+    tiles = split_into_tiles(bbox, zoom, settings)
+
+    assert len(tiles) >= 4
+    for x0, y0, x1, y1 in tiles:
+        width_px = round((x1 - x0) * zoom)
+        height_px = round((y1 - y0) * zoom)
+        assert width_px <= settings.hybrid_max_crop_side
+        assert height_px <= settings.hybrid_max_crop_side
+        assert width_px * height_px <= settings.hybrid_max_crop_pixels
+    assert min(tile[0] for tile in tiles) == bbox[0]
+    assert min(tile[1] for tile in tiles) == bbox[1]
+    assert max(tile[2] for tile in tiles) == bbox[2]
+    assert max(tile[3] for tile in tiles) == bbox[3]
+
+
+def test_full_width_quality_fallback_table_keeps_columns_in_one_crop():
+    settings = _Settings()
+    region = _region(
+        "quality_fallback_table_p001",
+        (0.0, 0.0, 604.8, 339.55),
+        category="table",
+    )
+    words = [_word("row", 20.0, 100.0, 90.0, 110.0)]
+
+    plans, _ = RegionPlanner().plan_page(
+        page_size_pt=(604.8, 848.88),
+        layout_regions=[region],
+        words=words,
+        images=[],
+        settings=settings,
+    )
+
+    table_plan = plans[0]
+    assert table_plan.region.region_id == "quality_fallback_table_p001"
+    assert len(table_plan.tiles) == 1
+    assert round((table_plan.tiles[0][2] - table_plan.tiles[0][0]) * table_plan.zoom) <= settings.hybrid_max_crop_side
 
 
 def test_residual_from_words_outside_layout():

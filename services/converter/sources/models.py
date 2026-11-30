@@ -40,6 +40,8 @@ class SourceRootRow(Base):
     label = Column(String(200), nullable=True)
     granted_by = Column(String(MAX_ID), nullable=False)
     grant_channel = Column(String(32), nullable=False, default="local-admin")
+    access = Column(String(16), nullable=False, default="read")
+    scope = Column(String(16), nullable=False, default="directory")
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
     revoked_at = Column(DateTime(timezone=True), nullable=True)
 
@@ -94,6 +96,7 @@ class SourceImportRow(Base):
     options_json = Column(JSON, nullable=False, default=dict)
     force = Column(Boolean, nullable=False, default=False)
     collection_id = Column(String(MAX_ID), nullable=True)
+    outputs_json = Column(JSON, nullable=False, default=dict)
     total_files = Column(Integer, nullable=False, default=0)
     imported_files = Column(Integer, nullable=False, default=0)
     skipped_files = Column(Integer, nullable=False, default=0)

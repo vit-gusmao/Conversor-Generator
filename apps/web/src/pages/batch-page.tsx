@@ -24,6 +24,7 @@ import {
   BatchStatusBadge,
   BatchSummaryPanel,
 } from '@/components/batch-summary';
+import { DownloadAllMenu } from '@/components/bundles/download-all-menu';
 import {
   batchItemsKeyPrefix,
   useBatch,
@@ -268,6 +269,7 @@ export function BatchPage() {
         actions={
           <>
             <BatchStatusBadge status={batch.status} showDot />
+            <DownloadAllMenu batchId={batch.batch_id} allowConsolidated={batch.status === 'completed' || batch.status === 'completed_with_errors'} />
             {batch.status !== 'cancelled' && batch.status !== 'completed' && batch.status !== 'completed_with_errors' ? (
               <Button
                 variant="outline"
@@ -414,12 +416,17 @@ export function BatchPage() {
                               Tentar novamente
                             </Button>
                           ) : null}
-                          {item.conversion_id ? (
+                          {item.conversion_id && (item.status === 'completed' || item.status === 'completed_with_warnings') ? (
                             <Button asChild variant="secondary" size="sm">
                               <Link to={`/conversions/${item.conversion_id}/result`}>
                                 Abrir resultado
                                 <ArrowRight aria-hidden="true" />
                               </Link>
+                            </Button>
+                          ) : null}
+                          {item.conversion_id && item.status !== 'completed' && item.status !== 'completed_with_warnings' ? (
+                            <Button asChild variant="outline" size="sm">
+                              <Link to={`/conversions/${item.conversion_id}`}>Ver processamento<ArrowRight aria-hidden="true" /></Link>
                             </Button>
                           ) : null}
                         </div>

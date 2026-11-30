@@ -22,6 +22,22 @@ router = APIRouter(prefix="/api/v1", tags=["schedules"])
 internal_router = APIRouter(prefix="/internal/v1", tags=["internal"])
 
 
+@router.get("/automation/settings")
+def get_automation_settings(user: dict[str, Any] = Depends(current_user), session=Depends(get_db)) -> dict[str, Any]:
+    from automation.repository import AutomationRepository
+    return {"paused": AutomationRepository().is_paused(session)}
+
+
+@router.put("/automation/settings")
+def put_automation_settings(payload: dict[str, Any] = Body(...), user: dict[str, Any] = Depends(current_user), session=Depends(get_db)) -> dict[str, Any]:
+    from automation.repository import AutomationRepository
+    if not isinstance(payload.get("paused"), bool):
+        raise ApiError(400, "INVALID_PAYLOAD", "paused deve ser booleano.")
+    setting = AutomationRepository().set_paused(session, payload["paused"])
+    session.commit()
+    return {"paused": bool((setting.value_json or {}).get("paused")), "updated_at": setting.updated_at.isoformat()}
+
+
 def _service() -> ScheduleService:
     return ScheduleService()
 

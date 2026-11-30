@@ -1,17 +1,20 @@
 import { ApiError, apiFetch, authHeaders, buildUrl } from '@/lib/api';
+import type { AssistantStatus as ContractAssistantStatus, ChatAttachment as ContractChatAttachment, ChatDocument } from '@pdf2x/contracts';
 
 export interface Citation {
+  marker?: string;
   index?: number;
-  chunk_id: string;
-  document_id: string;
+  chunk_id?: string;
+  document_id?: string;
+  doc_id?: string;
   document_name: string | null;
-  run_id: string | null;
+  run_id?: string | null;
   conversion_id?: string | null;
-  revision_id: string | null;
+  revision_id?: string | null;
   page_number: number | null;
   excerpt: string;
-  offset_start: number;
-  offset_end: number;
+  offset_start?: number;
+  offset_end?: number;
   score?: number;
   token_count?: number;
 }
@@ -26,6 +29,7 @@ export interface ChatMessage {
   request_id?: string | null;
   error_code?: string | null;
   created_at?: string | null;
+  attachments?: ChatAttachment[];
 }
 
 export interface Conversation {
@@ -56,8 +60,12 @@ export interface ModelStatus {
   installed_models: string[];
 }
 
+export type AssistantStatus = ContractAssistantStatus;
+export type ChatAttachment = ContractChatAttachment;
+export type ConversationDocument = ChatDocument;
+
 export type ChatEvent =
-  | { type: 'status'; state: string; message?: string; sequence?: number }
+  | { type: 'status'; state: string; message?: string; sequence?: number; window?: number; total?: number; desde?: string }
   | { type: 'delta'; content: string; sequence?: number }
   | { type: 'citation'; citation: Citation; sequence?: number }
   | { type: 'done'; content: string; citations: Citation[]; abstained?: boolean; replayed?: boolean }
@@ -65,6 +73,77 @@ export type ChatEvent =
 
 export async function getModelStatus(): Promise<ModelStatus> {
   return apiFetch<ModelStatus>('/models/status');
+}
+
+export async function getAssistantStatus(): Promise<AssistantStatus> {
+  return apiFetch<AssistantStatus>('/assistant/status');
+}
+
+export async function listChatAttachments(conversationId: string): Promise<{ items: ChatAttachment[] }> {
+  return apiFetch(`/chat/conversations/${encodeURIComponent(conversationId)}/attachments`);
+}
+
+export async function uploadChatAttachments(conversationId: string, files: File[], onProgress?: (percent: number) => void): Promise<{ items: ChatAttachment[] }> {
+  if (files.length < 1 || files.length > 10) throw new Error('Anexe de 1 a 10 arquivos por vez.');
+  const data = new FormData();
+  files.forEach((file) => data.append('files', file, file.name));
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open('POST', buildUrl(`/chat/conversations/${encodeURIComponent(conversationId)}/attachments`));
+    request.setRequestHeader('Accept', 'application/json');
+    Object.entries(authHeaders()).forEach(([key, value]) => request.setRequestHeader(key, value));
+    request.responseType = 'json';
+    request.upload.onprogress = (event) => { if (event.lengthComputable) onProgress?.(Math.min(100, Math.round(event.loaded * 100 / event.total))); };
+    request.onerror = () => reject(new ApiError({ code: 'NETWORK_ERROR', message: 'Não foi possível enviar os anexos.', status: 0 }));
+    request.onload = () => {
+      if (request.status >= 200 && request.status < 300) resolve(request.response as { items: ChatAttachment[] });
+      else {
+        const error = request.response as { error?: { code?: string; message?: string } } | null;
+        reject(new ApiError({ code: error?.error?.code ?? `HTTP_${request.status}`, message: error?.error?.message ?? 'O assistente não pôde processar o anexo.', status: request.status }));
+      }
+    };
+    request.send(data);
+  });
+}
+
+export async function removeChatAttachment(conversationId: string, attachmentId: string): Promise<void> {
+  await apiFetch<void>(`/chat/conversations/${encodeURIComponent(conversationId)}/attachments/${encodeURIComponent(attachmentId)}`, { method: 'DELETE' });
+}
+
+export async function retryChatAttachment(conversationId: string, attachmentId: string): Promise<ChatAttachment> {
+  return apiFetch<ChatAttachment>(`/chat/conversations/${encodeURIComponent(conversationId)}/attachments/${encodeURIComponent(attachmentId)}/retry`, { method: 'POST' });
+}
+
+export async function listConversationDocuments(conversationId: string): Promise<{ items: ConversationDocument[] }> {
+  return apiFetch(`/chat/conversations/${encodeURIComponent(conversationId)}/documents`);
+}
+
+export async function replaceConversationDocuments(conversationId: string, conversionIds: string[]): Promise<{ items: ConversationDocument[] }> {
+  return apiFetch(`/chat/conversations/${encodeURIComponent(conversationId)}/documents`, {
+    method: 'PUT', json: { documents: conversionIds.map((conversion_id) => ({ conversion_id })) },
+  });
+}
+
+export async function listCollectionDocuments(collectionId: string): Promise<{ items: ConversationDocument[]; total: number }> {
+  return apiFetch(`/knowledge/collections/${encodeURIComponent(collectionId)}/documents`);
+}
+
+export async function addCollectionDocument(collectionId: string, conversionId: string): Promise<unknown> {
+  return apiFetch(`/knowledge/collections/${encodeURIComponent(collectionId)}/documents`, { method: 'POST', json: { conversion_id: conversionId } });
+}
+
+export async function removeCollectionDocument(collectionId: string, conversionId: string): Promise<void> {
+  await apiFetch<void>(`/knowledge/collections/${encodeURIComponent(collectionId)}/documents/${encodeURIComponent(conversionId)}`, { method: 'DELETE' });
+}
+
+async function responseError(response: Response): Promise<ApiError> {
+  let code = `HTTP_${response.status}`;
+  let message = 'O assistente não pôde processar a solicitação.';
+  try {
+    const parsed = await response.json() as { error?: { code?: string; message?: string } };
+    code = parsed.error?.code ?? code; message = parsed.error?.message ?? message;
+  } catch { /* retain HTTP fallback */ }
+  return new ApiError({ code, message, status: response.status });
 }
 
 export async function listConversations(): Promise<{ items: Conversation[]; total: number }> {
@@ -94,7 +173,7 @@ export async function deleteConversation(id: string): Promise<void> {
  */
 export async function streamChatMessage(
   conversationId: string,
-  body: { content: string; request_id?: string; collection_id?: string | null; top_k?: number },
+  body: { content: string; request_id?: string; collection_id?: string | null; top_k?: number; attachment_ids?: string[] },
   handlers: { onEvent: (event: ChatEvent) => void },
   signal?: AbortSignal,
 ): Promise<void> {
@@ -124,16 +203,7 @@ export async function streamChatMessage(
   }
 
   if (!response.ok) {
-    let code = `HTTP_${response.status}`;
-    let message = 'O assistente não pôde processar a mensagem.';
-    try {
-      const parsed = (await response.json()) as { error?: { code?: string; message?: string } };
-      if (parsed?.error?.code) code = parsed.error.code;
-      if (parsed?.error?.message) message = parsed.error.message;
-    } catch {
-      // keep defaults
-    }
-    throw new ApiError({ code, message, status: response.status });
+    throw await responseError(response);
   }
 
   const reader = response.body?.getReader();

@@ -32,6 +32,7 @@ def build_snapshot(
     """
     return {
         "schedule_id": schedule.id,
+        "schedule_name": schedule.name,
         "owner_id": schedule.owner_id,
         "source_id": schedule.source_id,
         "source_definition": definition,
@@ -39,7 +40,9 @@ def build_snapshot(
         "rule": dict(schedule.rule_json or {}),
         "timezone": schedule.timezone,
         "options": dict(schedule.options_json or {}),
-        "index_collection_id": schedule.index_collection_id,
+        "outputs": dict(schedule.outputs_json or {}),
+        "collection_id": (schedule.outputs_json or {}).get("collection_id") or schedule.index_collection_id,
+        "index_collection_id": (schedule.outputs_json or {}).get("collection_id") or schedule.index_collection_id,
         "overlap_policy": schedule.overlap_policy,
         "misfire_policy": schedule.misfire_policy,
     }
@@ -64,6 +67,12 @@ class ScheduleService:
         if not source.enabled:
             raise ApiError(409, "SOURCE_DISABLED", "A fonte está desativada.")
         rule_json = create.rule.model_dump()
+        outputs = self._validate_outputs(payload.get("outputs") or {})
+        write_target = outputs.get("write_to_folder") or {}
+        if write_target.get("enabled"):
+            root = self.sources.get_root(session, root_id=str(write_target.get("root_id") or ""), owner_id=owner_id)
+            if root is None or root.access != "write" or root.scope != "directory":
+                raise ApiError(400, "OUTPUT_ROOT_NOT_WRITABLE", "A raiz de saída precisa ser uma pasta autorizada para escrita.")
         timezone = validate_timezone(create.timezone).key
         options = self._validated_options(
             session, owner_id=owner_id, source_id=create.source_id, options=create.options
@@ -75,12 +84,14 @@ class ScheduleService:
             name=create.name,
             source_id=create.source_id,
             rule=rule_json,
+            outputs=outputs,
+            rule_version=2 if rule_json.get("kind") in {"once", "weekly", "monthly"} or "times" in rule_json or "every" in rule_json else 1,
             timezone=timezone,
             next_run_at=next_run,
             misfire_policy=create.misfire_policy,
             overlap_policy=create.overlap_policy,
             options=options,
-            index_collection_id=create.index_collection_id,
+            index_collection_id=outputs.get("collection_id") or create.index_collection_id,
         )
         return self.schedule_payload(schedule)
 
@@ -120,6 +131,7 @@ class ScheduleService:
 
             rule = validate_schedule_rule(changes["rule"])
             updates["rule_json"] = rule.model_dump()
+            updates["rule_version"] = 2 if updates["rule_json"].get("kind") in {"once", "weekly", "monthly"} or "times" in updates["rule_json"] or "every" in updates["rule_json"] else 1
         if "timezone" in changes:
             timezone = validate_timezone(str(changes["timezone"])).key
             updates["timezone"] = timezone
@@ -141,6 +153,9 @@ class ScheduleService:
             )
         if "index_collection_id" in changes:
             updates["index_collection_id"] = changes["index_collection_id"]
+        if "outputs" in changes:
+            updates["outputs_json"] = self._validate_outputs(changes["outputs"])
+            updates["index_collection_id"] = updates["outputs_json"].get("collection_id")
         for key in ("misfire_policy", "overlap_policy"):
             if key in changes:
                 value = str(changes[key])
@@ -267,6 +282,8 @@ class ScheduleService:
             "archived": bool(schedule.archived),
             "revision": schedule.revision,
             "rule": dict(schedule.rule_json or {}),
+            "rule_version": int(schedule.rule_version or 1),
+            "outputs": dict(schedule.outputs_json or {}),
             "timezone": schedule.timezone,
             "next_run_at": iso_utc(schedule.next_run_at),
             "misfire_policy": schedule.misfire_policy,
@@ -279,16 +296,36 @@ class ScheduleService:
 
     @staticmethod
     def _rule_of(schedule: AutomationScheduleRow):
-        from automation.types import DailyRule, IntervalRule
+        from automation.types import validate_schedule_rule
 
-        payload = schedule.rule_json or {}
-        if payload.get("kind") == "daily":
-            return DailyRule(kind="daily", local_time=str(payload["local_time"]))
-        return IntervalRule(
-            kind="interval",
-            every_seconds=int(payload.get("every_seconds") or 60),
-            anchor_at=payload.get("anchor_at"),
-        )
+        return validate_schedule_rule(schedule.rule_json or {})
+
+    @staticmethod
+    def _validate_outputs(raw: dict[str, Any]) -> dict[str, Any]:
+        from api.deps import ApiError
+
+        if not isinstance(raw, dict):
+            raise ApiError(400, "INVALID_OUTPUTS", "outputs deve ser um objeto.")
+        formats = raw.get("formats", [])
+        allowed = {"txt", "fields_xlsx", "fields_csv", "xlsx"}
+        if not isinstance(formats, list) or any(not isinstance(value, str) or value not in allowed for value in formats) or len(set(formats)) != len(formats):
+            raise ApiError(400, "INVALID_OUTPUTS", "formats aceita txt, fields_xlsx, fields_csv e xlsx.")
+        consolidated = raw.get("consolidated") or {"enabled": False, "format": "xlsx", "filename_template": "{automacao}_{data}"}
+        write = raw.get("write_to_folder") or {"enabled": False, "root_id": None, "relative_path": "", "mirror_subfolders": True, "conflict": "suffix"}
+        if not isinstance(consolidated, dict) or not isinstance(write, dict):
+            raise ApiError(400, "INVALID_OUTPUTS", "consolidated e write_to_folder devem ser objetos.")
+        consolidated_format = str(consolidated.get("format") or "xlsx").strip().lower()
+        if consolidated_format not in {"xlsx", "csv"}:
+            raise ApiError(400, "INVALID_OUTPUTS", "Formato consolidado inválido.")
+        consolidated = {**consolidated, "format": consolidated_format}
+        if write.get("conflict") not in {"suffix", "overwrite_generated", "skip"}:
+            raise ApiError(400, "INVALID_OUTPUTS", "Política de conflito inválida.")
+        if not isinstance(consolidated.get("enabled", False), bool) or not isinstance(write.get("enabled", False), bool):
+            raise ApiError(400, "INVALID_OUTPUTS", "enabled deve ser booleano.")
+        if write.get("enabled") and not write.get("root_id"):
+            raise ApiError(400, "INVALID_OUTPUTS", "root_id é obrigatório para gravar resultados.")
+        return {"formats": formats, "consolidated": consolidated, "write_to_folder": write,
+                "collection_id": raw.get("collection_id")}
 
 
 __all__ = ["ScheduleService", "build_snapshot"]

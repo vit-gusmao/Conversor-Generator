@@ -1,4 +1,4 @@
-"""T6 — full-mode parity: authorized RAG indexing + gateway submission port."""
+"""T6 — full-mode parity: removed RAG routes and gateway submission port."""
 
 from __future__ import annotations
 
@@ -50,53 +50,20 @@ def _run_conversion(api_client, headers: dict, tmp_path: Path, content: str = "c
     return conversion_id
 
 
-def test_authorized_index_indexes_without_public_conversion_lookup(api_client, tmp_path: Path):
-    headers = _owner_headers(api_client)
-    conversion_id = _run_conversion(api_client, headers, tmp_path)
-
-    detail = api_client.get(f"/api/v1/conversions/{conversion_id}", headers=headers).json()
-    run_id = detail["run"]["run_id"]
-
-    collection = api_client.post(
-        "/api/v1/knowledge/collections", json={"name": f"col-{uuid.uuid4().hex[:8]}"}, headers=headers
-    ).json()
-    collection_id = collection["collection_id"]
-
-    internal_headers = {"x-internal-token": "test-internal-token"}
-    # The gateway resolves document/run in Prisma and posts authorized refs.
+def test_legacy_authorized_index_route_is_removed(api_client):
     result = api_client.post(
         "/internal/v1/knowledge/authorized-index",
-        json={
-            "owner_id": api_client.get("/api/v1/auth/me", headers=headers).json()["id"],
-            "collection_id": collection_id,
-            "conversion_id": conversion_id,
-            "document_id": "doc_resolved_by_gateway",
-            "run_id": run_id,
-            "filename": "doc.xlsx",
-        },
-        headers=internal_headers,
+        json={"owner_id": "owner", "conversion_id": "conversion"},
+        headers={"x-internal-token": "test-internal-token"},
     )
-    assert result.status_code == 200, result.text
-    payload = result.json()
-    assert payload["status"] == "indexed"
-    assert payload["chunks"] > 0
-
-    # retrieval finds chunks owned by the requester
-    search = api_client.post(
-        "/api/v1/knowledge/search",
-        json={"query": "conteudo para rag", "collection_ids": [collection_id]},
-        headers=headers,
-    )
-    if search.status_code == 200:
-        items = search.json().get("items", [])
-        assert any(item.get("run_id") == run_id for item in items)
+    assert result.status_code in {404, 405}, result.text
 
 
-def test_authorized_index_requires_internal_token(api_client):
+def test_legacy_authorized_index_route_is_not_exposed(api_client):
     response = api_client.post(
         "/internal/v1/knowledge/authorized-index", json={"owner_id": "x"}
     )
-    assert response.status_code in (401, 403)
+    assert response.status_code in {404, 405}
 
 
 def test_validate_import_accepts_own_and_rejects_foreign(api_client, tmp_path: Path):

@@ -81,6 +81,8 @@ class AutomationScheduler:
         other schedules in this pass (S1).
         """
         now = as_utc(now or datetime.now(UTC))
+        if self.repository.is_paused(session):
+            return []
         due_rows = list(
             session.execute(
                 select(AutomationScheduleRow)
@@ -579,14 +581,12 @@ class AutomationScheduler:
     @staticmethod
     def _rule(schedule: AutomationScheduleRow) -> DailyRule | IntervalRule:
         payload = schedule.rule_json or {}
-        if payload.get("kind") == "daily":
-            return DailyRule(kind="daily", local_time=str(payload["local_time"]))
-        seconds = int(payload.get("every_seconds") or 60)
-        if seconds < 60 or seconds > INTERVAL_MAX_SECONDS:
-            raise ClaimError("INVALID_RULE", "Intervalo fora dos limites.")
-        return IntervalRule(
-            kind="interval", every_seconds=seconds, anchor_at=payload.get("anchor_at")
-        )
+        from automation.types import validate_schedule_rule
+
+        try:
+            return validate_schedule_rule(payload)
+        except Exception as exc:
+            raise ClaimError("INVALID_RULE", "Regra de calendário inválida.") from exc
 
     @staticmethod
     def _new_id() -> str:

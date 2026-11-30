@@ -92,13 +92,40 @@ PDF→XLSX legadas (exports, texto, capacidades e assistente).
 | GET | `/conversions/:id/tables` | Tabelas reconstruídas: cabeçalhos, linhas, estratégia, mesclagens e continuidade |
 | GET | `/conversions/:id/cells/:cellId` | Origem de uma célula, endereçada como `Aba!C2` ou `C2`. Rastreabilidade do plano |
 | GET | `/conversions/:id/download` | Baixa o `.xlsx` |
-| GET | `/conversions/:id/exports` | Lista artefatos TXT/CSV/ZIP com hash, tamanho, avisos e `publication_status` |
-| POST | `/conversions/:id/exports` | Cria um artefato a partir do IR armazenado: `{format:"txt"\|"csv", options}`. Status `201`. Grava o artefato no storage e registra o hash |
+| GET | `/conversions/:id/fields` | Prévia paginada dos campos: `?layout=wide\|long&offset=&limit=` |
+| GET | `/conversions/:id/exports` | Lista artefatos XLSX, TXT, CSV e exportações de campos com hash, tamanho, avisos e `publication_status` |
+| POST | `/conversions/:id/exports` | Cria artefato do IR armazenado: `{format:"txt"\|"csv"\|"xlsx"\|"fields_xlsx"\|"fields_csv", options}`. Status `201`. Grava no storage e registra o hash |
 | GET | `/conversions/:id/exports/:exportId/download` | Baixa o artefato aprovado. Quarentena retorna 409 `ARTIFACT_QUARANTINED` |
 | GET | `/conversions/:id/text` | Texto paginado: `?page=&offset=&limit=` |
 | POST | `/conversions/:id/retry` | Cria um novo `run`. Status `202` |
 | POST | `/conversions/:id/cancel` | Solicita cancelamento. Status `202` no standalone e `200` no gateway |
 | DELETE | `/conversions/:id` | Exclusão lógica (`deleted_at`). Status `204`. O PDF original é removido do storage quando não é usado por outra conversão (gateway). No standalone, são removidos o `output.xlsx` e o `audit.json.gz` do run ativo |
+
+### Pacotes e resultados em lote
+
+Os pacotes são assíncronos e pertencem ao dono da sessão. A seleção informa
+exatamente um de `batch_id` ou `conversion_ids`.
+
+| Método | Endpoint | Descrição |
+| --- | --- | --- |
+| POST | `/bundles` | Cria pacote; responde **202** com `BundleSummary`. `kind:"zip"` exige `formats` (`txt`, `fields_xlsx`, `fields_csv`, `xlsx`, `csv`, `original`); `kind:"consolidated"` exige `consolidated_format` (`xlsx` ou `csv`). `Idempotency-Key` é aceita. |
+| GET | `/bundles` | Lista pacotes do dono; aceita `batch_id` e `limit` (1–200, padrão 50). |
+| GET | `/bundles/:id` | Consulta status, progresso, contagens, itens ignorados e expiração. |
+| GET | `/bundles/:id/download` | Baixa o arquivo quando `status:"ready"`; enquanto não pronto responde `409 NOT_READY`. A resposta é transmitida em stream. |
+| DELETE | `/bundles/:id` | Cancela a geração, quando ativa, e remove o artefato; responde **204**. |
+
+Status: `queued`, `running`, `ready`, `failed`, `expired` ou `cancelled`.
+O pacote aceita até 1.000 conversões e uma estimativa máxima de 4 GiB; já pode
+existir apenas um pacote ativo por dono (`409 BUNDLE_BUSY`). Itens que não
+podem ser incluídos são reportados em `skipped`. Pacotes prontos expiram após
+24 horas e um ciclo do serviço remove o arquivo e marca o registro como
+`expired`. O browser mantém o ID do pacote ativo em `sessionStorage` e volta a
+consultar o status após recarregar a página; o download é uma ação manual do
+usuário.
+
+O ZIP reúne os formatos solicitados por conversão elegível. O tipo
+`consolidated` combina os campos extraídos das conversões em um único XLSX ou
+CSV. Ambos os caminhos validam o dono antes de consultar ou baixar o resultado.
 
 ### Capacidades e modelo
 
@@ -107,19 +134,21 @@ PDF→XLSX legadas (exports, texto, capacidades e assistente).
 | GET | `/capabilities` | Entradas e codecs instalados, saídas (xlsx, txt, csv), limites e estado do OCR |
 | GET | `/models/status` | Modelo configurado, disponibilidade, digest, contexto e concorrência. Sem segredos |
 
-### Conhecimento (RAG)
+### Coleções de documentos
+
+As coleções agrupam conversões concluídas que podem ser selecionadas como
+contexto de uma conversa. Elas não criam índice, chunks ou pontuações de busca.
+Todas as rotas são autenticadas e limitadas ao dono da sessão.
 
 | Método | Endpoint | Descrição | Modo |
 | --- | --- | --- | --- |
-| GET | `/knowledge/collections` | Coleções do dono, com contagem de chunks | ambos |
-| POST | `/knowledge/collections` | `{name, description?, scope:"documents"\|"studies"}`. Status `201` | ambos |
-| DELETE | `/knowledge/collections/:id` | Remove a coleção e seus chunks. Status `204` | ambos |
-| POST | `/knowledge/index-jobs` | `{collection_id?, conversion_ids[], source_paths[]}`. Status `202` | ambos |
-| GET | `/knowledge/index-jobs/:id` | Estado do job e estatísticas | ambos |
-| POST | `/knowledge/search` | `{query, collection_id?, top_k?}`. Retorna trechos com citação e score | **somente standalone** |
-
-`POST /knowledge/search` não é encaminhado pelo gateway. Em `full` a rota não
-existe e responde `404 NOT_FOUND`. A consulta vazia retorna `400 INVALID_QUERY`.
+| GET | `/knowledge/collections` | Lista as coleções do dono | ambos |
+| POST | `/knowledge/collections` | `{name, description?, scope?}`. Status `201` | ambos |
+| GET | `/knowledge/collections/:id` | Lê uma coleção do dono | ambos |
+| DELETE | `/knowledge/collections/:id` | Exclui a coleção. Status `204` | ambos |
+| GET | `/knowledge/collections/:id/documents` | Lista as conversões concluídas da coleção | ambos |
+| POST | `/knowledge/collections/:id/documents` | `{conversion_id}`. Adiciona uma conversão concluída. Status `201` | ambos |
+| DELETE | `/knowledge/collections/:id/documents/:conversionId` | Remove a conversão da coleção. Status `204` | ambos |
 
 ### Assistente
 
@@ -128,11 +157,32 @@ repassado do motor.
 
 | Método | Endpoint | Descrição |
 | --- | --- | --- |
+| GET | `/assistant/status` | Disponibilidade, modelo e contexto do assistente; mesma informação de `/models/status` |
 | GET | `/chat/conversations` | Conversas do dono |
 | POST | `/chat/conversations` | `{title?, collection_id?, document_id?, run_id?}`. Status `201` |
 | GET | `/chat/conversations/:id` | Conversa com histórico e citações |
 | DELETE | `/chat/conversations/:id` | Exclusão lógica. Status `204` |
-| POST | `/chat/conversations/:id/messages` | SSE com os eventos `status`, `delta`, `citation`, `done` e `error` |
+| GET | `/chat/conversations/:id/documents` | Documentos selecionados para o contexto da conversa |
+| PUT | `/chat/conversations/:id/documents` | `{conversion_ids[], collection_ids[]}`. Define a seleção de conversões e coleções |
+| POST | `/chat/conversations/:id/attachments` | Multipart com 1 a 10 arquivos; até 30 anexos por conversa e 50 MiB por arquivo |
+| GET | `/chat/conversations/:id/attachments` | Anexos ativos e estado de processamento |
+| DELETE | `/chat/conversations/:id/attachments/:attachmentId` | Remove o anexo da conversa |
+| POST | `/chat/conversations/:id/attachments/:attachmentId/retry` | Reprocessa um anexo com falha |
+| POST | `/chat/conversations/:id/messages` | `{content, request_id?, collection_id?, attachment_ids?}`; SSE com `status`, `delta`, `citation`, `done` e `error` |
+
+Conversões selecionadas em uma conversa ou coleção e anexos prontos são lidos
+diretamente do texto por página; não há indexação de texto. PDFs e imagens
+anexados são convertidos pelo pipeline e seu texto por página continua no
+contexto e nas citações. Para a mensagem que inclui uma imagem,
+`ASSISTANT_SEND_IMAGES=true` também envia até quatro imagens originais prontas,
+com propriedade e conversa conferidas, ao modelo local em `messages[].images`;
+o maior lado é reduzido a no máximo 1536 px. Desative a flag para usar apenas
+o texto extraído. As imagens não são incluídas automaticamente em mensagens
+posteriores.
+
+O padrão de contexto é 4096 tokens (configurável de 1024 a 32768). Um contexto
+maior aumenta o uso de memória do modelo local; documentos que excedem o
+orçamento continuam sendo lidos em janelas.
 
 Quando o assistente falha, o evento `error` traz um código de modelo. Ver
 [Códigos de eventos](#códigos-fora-do-http).
@@ -226,7 +276,7 @@ interna `POST /internal/v1/source-roots` com `x-internal-token`.
 | GET/PATCH/PUT/DELETE | `/schedules/{id}` | PATCH e PUT aceitos nos dois modos e com o mesmo corpo: exigem `revision` (conflito → `409 REVISION_CONFLICT`); DELETE arquiva |
 | POST | `/schedules/{id}/pause` \| `/resume` \| `/run-now` | Transições idempotentes. `run-now` exige `Idempotency-Key`, não desloca o calendário e responde 202 com `executor_active` (ver [Agendamentos](SOURCES_AND_AUTOMATION.md#4-agendamentos)) |
 | GET | `/schedules/{id}/runs` | Histórico de ocorrências |
-| GET | `/schedule-runs/{id}` | Estado, fase, importação, indexação e erro |
+| GET | `/schedule-runs/{id}` | Estado, fase, importação e erro |
 | GET | `/schedule-runs/{id}/events` | Eventos. Com `Accept: text/event-stream` devolve SSE, retomado por `Last-Event-ID` ou `?after=` (o cabeçalho tem precedência); caso contrário devolve `{items}` para polling. O SSE envia `event: done` quando a ocorrência termina sem eventos novos |
 | POST | `/schedule-runs/{id}/cancel` | Cancelamento durável e idempotente |
 
@@ -314,7 +364,6 @@ gateway.
 | 400 | `UNSUPPORTED_TARGET` | Imagem com `target_formats` diferente de `["txt"]` | standalone |
 | 400 | `INCOMPATIBLE_OUTPUT_FORMAT` | Imagem com `xlsx` ou `csv`. Produzido pelo normalizador do contrato no gateway | gateway |
 | 400 | `INVALID_CELL_ID` | Célula fora do formato `Aba!C2` ou `C2` | standalone. O gateway repassa o código do motor |
-| 400 | `INVALID_QUERY` | Consulta vazia em `/knowledge/search` | standalone |
 | 400 | `UPLOAD_PART_MISMATCH` | Número de parte fora da faixa `0..N-1` | ambos |
 | 422 | `VALIDATION_ERROR` | Corpo ou parâmetros que não passam na validação de DTO | ambos |
 
@@ -393,9 +442,7 @@ Estes códigos aparecem dentro de outros payloads, não como status de erro.
   `SOURCE_CHANGED`, `SOURCE_BUSY`, `SOURCE_MISSING`, `FILE_TOO_LARGE`,
   `SNAPSHOT_MISSING` e `CONVERSION_FAILED`.
 - **Eventos `error` do assistente**: `MODEL_DISABLED`, `MODEL_UNAVAILABLE`,
-  `MODEL_TIMEOUT`, `MODEL_ERROR`, `EMBEDDING_UNAVAILABLE`, `NOT_FOUND`.
-- **Jobs de indexação** (`/knowledge/index-jobs/:id`): `INDEX_FAILED` e
-  `UNSUPPORTED_FILE`.
+  `MODEL_TIMEOUT`, `MODEL_ERROR`, `NOT_FOUND`.
 
 ### Idempotência
 
@@ -442,7 +489,6 @@ base de tratamento de erro:
 | Lotes desativados | `503 BATCH_DISABLED` | `400 INVALID_OPTION` (`reason: batch_disabled`) |
 | Motor indisponível | não se aplica (mesmo processo) | `503 CONVERTER_UNAVAILABLE` |
 | Cancelar conversão | `202` | `200` |
-| `POST /knowledge/search` | disponível | `404 NOT_FOUND`, não encaminhado |
 | `GET /health/ready` | disponível | `404` |
 | Teto de páginas (`UPLOAD_MAX_PAGES`) | não aplicado | `400 TOO_MANY_PAGES` quando definido |
 
@@ -451,7 +497,7 @@ No gateway, as rotas de paridade encaminham ao motor com `x-internal-token` e o
 motor aplica o controle de acesso pelo `owner_id` recebido no canal interno.
 Rotas de paridade: `GET /capabilities`, `GET /models/status`,
 `GET|POST /conversions/:id/exports`, `GET .../exports/:exportId/download`,
-`GET /conversions/:id/text`, `/knowledge/*` (exceto `search`), `/chat/*`
+`GET /conversions/:id/text`, `/knowledge/collections/*`, `/chat/*`
 (incluindo o stream SSE de mensagens).
 
 ## Lotes e envio por partes

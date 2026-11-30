@@ -114,6 +114,9 @@ export interface UseConversionEventsResult {
 }
 
 const MAX_RECONNECT_ATTEMPTS = 8;
+const NAMED_EVENT_TYPES: readonly ConversionEvent['type'][] = [
+  'status', 'stage', 'progress', 'log', 'issue', 'decision', 'metrics', 'completed', 'failed', 'heartbeat',
+];
 
 /** Adds `run_id` so the server can scope the stream to one run (ignored if unsupported). */
 function withRunId(url: string, runId: string | null | undefined): string {
@@ -292,6 +295,18 @@ export function useConversionEvents(
             data: typeof message.data === 'string' ? message.data : String(message.data),
           });
         };
+
+        // The backend uses named SSE frames (`event: progress`, etc.).
+        // EventSource only forwards unnamed `message` frames to onmessage.
+        for (const eventType of NAMED_EVENT_TYPES) {
+          es.addEventListener(eventType, (event) => {
+            const message = event as MessageEvent<string>;
+            handleFrame({
+              id: message.lastEventId || undefined,
+              data: typeof message.data === 'string' ? message.data : String(message.data),
+            });
+          });
+        }
 
         es.onerror = () => {
           es.close();

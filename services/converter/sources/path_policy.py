@@ -114,6 +114,8 @@ def resolve_source_path(
             # The root itself (directory source at the base).
             return root
         raise _reject("INVALID_SOURCE_PATH", "relative_path inválido.")
+    if not root.is_dir():
+        raise _reject("SOURCE_SCOPE_MISMATCH", "Uma raiz de arquivo não autoriza caminhos relativos.")
     if len(relative_path) > 1024:
         raise _reject("INVALID_SOURCE_PATH", "relative_path inválido.")
     if "\x00" in relative_path:
@@ -172,6 +174,18 @@ def resolve_source_path(
     root_parts = _casefold_parts(root)
     resolved_parts = _casefold_parts(resolved)
     if resolved_parts[: len(root_parts)] != root_parts:
+        raise _reject(
+            "OUTSIDE_ROOT",
+            "O caminho resolve fora da raiz concedida.",
+            details={"relative_path": relative_path},
+        )
+    # Reject links/junctions that escape before callers inspect or open the
+    # candidate. Snapshot capture repeats this after opening to close TOCTOU.
+    real_candidate = Path(os.path.realpath(resolved))
+    real_root = Path(os.path.realpath(root))
+    real_root_parts = _casefold_parts(real_root)
+    real_candidate_parts = _casefold_parts(real_candidate)
+    if real_candidate_parts[: len(real_root_parts)] != real_root_parts:
         raise _reject(
             "OUTSIDE_ROOT",
             "O caminho resolve fora da raiz concedida.",

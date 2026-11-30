@@ -28,6 +28,8 @@ from engine.validation.candidate_validator import ValidationCheck, quality_from_
 from engine.validation.publication import publication_report
 from exports.base import ExportError, ExportOptions, ExportResult
 from exports.csv_writer import export_csv
+from exports.fields_table import normalize_field_key
+from exports.fields_writer import export_fields_csv, export_fields_xlsx
 from exports.text_plan import TextArtifactPlan, build_text_plan
 from exports.text_writer import export_text
 from ingestion.base import IngestionError
@@ -141,6 +143,8 @@ class SpreadsheetConversionPipeline:
 
             self.recorder.stage_start("structure", f"Estruturando {len(document.sheets)} aba(s)")
             total_cells = 0
+            field_export_rows: list[dict[str, Any]] = []
+            field_record_order = 0
             for index, sheet in enumerate(document.sheets):
                 if self.cancel_check and self.cancel_check():
                     raise ConversionError("CANCELLED", "Conversão cancelada pelo usuário.")
@@ -149,6 +153,31 @@ class SpreadsheetConversionPipeline:
                 header_labels, data_rows, decision = self._split_header(
                     sheet, spreadsheet_options.header_row
                 )
+                for row_index, row in enumerate(data_rows):
+                    row_fields: list[dict[str, Any]] = []
+                    for column_index, label in enumerate(header_labels):
+                        cell = row[column_index] if column_index < len(row) else None
+                        value = self._display_value(cell)
+                        if not value:
+                            continue
+                        row_fields.append(
+                            {
+                                "record_id": f"spreadsheet:s{page_number:02d}:r{row_index + 1:06d}",
+                                "page_number": page_number,
+                                "label": label,
+                                "value": value,
+                                "value_type": cell.value_type if cell is not None else "text",
+                                "confidence": 1.0,
+                                "separator": "spreadsheet",
+                                "section": sheet.name,
+                                "normalized_key": normalize_field_key(label),
+                                "line_index": column_index,
+                                "record_order": field_record_order,
+                            }
+                        )
+                    if row_fields:
+                        field_export_rows.extend(row_fields)
+                        field_record_order += 1
                 self.recorder.emit(
                     "SHEET_HEADER_DECISION",
                     "structure",
@@ -209,7 +238,12 @@ class SpreadsheetConversionPipeline:
 
             self._progress("generate", 0.55, "Gerando os formatos solicitados")
             text_plan = build_text_plan(ir, include_table_text=self.options.include_table_text)
-            targets = self.options.target_formats or ["xlsx", "txt", "csv"]
+            if self.options.target_formats is None:
+                from config import settings
+
+                targets = settings.target_formats()
+            else:
+                targets = self.options.target_formats
 
             if "xlsx" in targets:
                 from engine.excel.writer import write_workbook
@@ -272,6 +306,54 @@ class SpreadsheetConversionPipeline:
                         f"EXPORT_{exc.code}",
                         f"A exportação CSV não pôde ser produzida: {exc.message}",
                         severity="error",
+                    )
+
+            text_pages = [
+                {
+                    "page_number": page.page_number,
+                    "text": "\n".join(segment.text for segment in page.segments),
+                }
+                for page in text_plan.pages
+            ]
+            filename_base = ir.file_name or "planilha"
+            if "fields_xlsx" in targets:
+                try:
+                    export = export_fields_xlsx(
+                        field_export_rows, text_pages, filename_base=filename_base
+                    )
+                    exports.append(export)
+                    for warning in export.warnings:
+                        self.recorder.issue(
+                            warning.get("code", "EXPORT_WARNING"),
+                            warning.get("message", "A exportação de campos gerou um aviso."),
+                            severity="warning",
+                        )
+                except ExportError as exc:
+                    self.recorder.issue(
+                        f"EXPORT_{exc.code}",
+                        f"A exportação fields_xlsx não pôde ser produzida: {exc.message}",
+                        severity="warning",
+                    )
+            if "fields_csv" in targets:
+                try:
+                    export = export_fields_csv(
+                        field_export_rows,
+                        text_pages,
+                        ExportOptions(format="fields_csv", csv_profile="excel_br"),
+                        filename_base=filename_base,
+                    )
+                    exports.append(export)
+                    for warning in export.warnings:
+                        self.recorder.issue(
+                            warning.get("code", "EXPORT_WARNING"),
+                            warning.get("message", "A exportação de campos gerou um aviso."),
+                            severity="warning",
+                        )
+                except ExportError as exc:
+                    self.recorder.issue(
+                        f"EXPORT_{exc.code}",
+                        f"A exportação fields_csv não pôde ser produzida: {exc.message}",
+                        severity="warning",
                     )
 
             checks.extend(self._checks(document, plan, total_cells))

@@ -1,24 +1,24 @@
 {
-  "conversion_id": "conv_17acd5a248b748178a0612b18e62f65e",
+  "conversion_id": "conv_af3d4b8dbd48456497dda55c825b7ab4",
   "status": "completed",
   "stage": "done",
   "progress": 1.0,
   "progress_indeterminate": false,
   "quality": "validated",
   "document": {
-    "id": "doc_be65e1fd300d47dcaef238ee3ccf8871",
+    "id": "doc_e46d968daa7244268672583578a1abc3",
     "filename": "mixed_report.pdf",
     "mime_type": "application/pdf",
     "size_bytes": 2017,
-    "sha256": "6a3dac1c9e1e8e180a9af300cc837c49e1da08c5e24b6f9e9669fad3d06874d8",
+    "sha256": "d619fc64ce8b1f8f5282ce37de96376a21fd6747f4ac0b429a7ca0284e09e937",
     "page_count": 1,
-    "created_at": "2026-11-29T21:34:13.657355+00:00"
+    "created_at": "2026-11-30T02:44:59.496810+00:00"
   },
   "run": {
-    "run_id": "run_892fbd3dfee44886a80c6cfc27d0c280",
+    "run_id": "run_23a1d29d4c3441c691770fbbfb5e776e",
     "attempt": 1,
-    "started_at": "2026-11-29T21:34:13.659521+00:00",
-    "finished_at": "2026-11-29T21:34:14.247623+00:00"
+    "started_at": "2026-11-30T02:44:59.498155+00:00",
+    "finished_at": "2026-11-30T02:45:01.932597+00:00"
   },
   "stats": {
     "pages_total": 1,
@@ -26,24 +26,26 @@
     "pages_failed": 0,
     "pages_unrecognized": 0,
     "tables": 1,
-    "fields": 38,
-    "records": 1,
-    "sheets": 4,
-    "cells": 38,
-    "text_blocks": 7,
-    "blocks_assigned": 3,
-    "blocks_preserved": 4,
+    "fields": 37,
+    "records": 2,
+    "sheets": 5,
+    "cells": 36,
+    "text_blocks": 1,
+    "blocks_assigned": 0,
+    "blocks_preserved": 1,
     "blocks_unclassified": 0,
-    "ocr_regions": 0,
+    "ocr_regions": 188,
     "ocr_pages": 0,
     "warnings": 0,
     "errors": 0,
-    "duration_ms": 422,
+    "duration_ms": 1503,
     "coverage_percent": 100.0,
     "publication_status": "approved",
     "exports": [
       "txt",
-      "csv"
+      "csv",
+      "fields_xlsx",
+      "fields_csv"
     ]
   },
   "validation": {
@@ -73,17 +75,17 @@
     "errors": []
   },
   "error": null,
-  "created_at": "2026-11-29T21:34:13.659148+00:00",
-  "updated_at": "2026-11-29T21:34:14.252804+00:00",
+  "created_at": "2026-11-30T02:44:59.497874+00:00",
+  "updated_at": "2026-11-30T02:45:01.937752+00:00",
   "links": {
-    "status": "/api/v1/conversions/conv_17acd5a248b748178a0612b18e62f65e",
-    "events": "/api/v1/conversions/conv_17acd5a248b748178a0612b18e62f65e/events",
-    "result": "/api/v1/conversions/conv_17acd5a248b748178a0612b18e62f65e/result",
-    "preview": "/api/v1/conversions/conv_17acd5a248b748178a0612b18e62f65e/preview",
-    "download": "/api/v1/conversions/conv_17acd5a248b748178a0612b18e62f65e/download",
-    "audit": "/api/v1/conversions/conv_17acd5a248b748178a0612b18e62f65e/audit",
-    "pages": "/api/v1/conversions/conv_17acd5a248b748178a0612b18e62f65e/pages",
-    "tables": "/api/v1/conversions/conv_17acd5a248b748178a0612b18e62f65e/tables",
-    "self": "/api/v1/conversions/conv_17acd5a248b748178a0612b18e62f65e"
+    "status": "/api/v1/conversions/conv_af3d4b8dbd48456497dda55c825b7ab4",
+    "events": "/api/v1/conversions/conv_af3d4b8dbd48456497dda55c825b7ab4/events",
+    "result": "/api/v1/conversions/conv_af3d4b8dbd48456497dda55c825b7ab4/result",
+    "preview": "/api/v1/conversions/conv_af3d4b8dbd48456497dda55c825b7ab4/preview",
+    "download": "/api/v1/conversions/conv_af3d4b8dbd48456497dda55c825b7ab4/download",
+    "audit": "/api/v1/conversions/conv_af3d4b8dbd48456497dda55c825b7ab4/audit",
+    "pages": "/api/v1/conversions/conv_af3d4b8dbd48456497dda55c825b7ab4/pages",
+    "tables": "/api/v1/conversions/conv_af3d4b8dbd48456497dda55c825b7ab4/tables",
+    "self": "/api/v1/conversions/conv_af3d4b8dbd48456497dda55c825b7ab4"
   }
 }

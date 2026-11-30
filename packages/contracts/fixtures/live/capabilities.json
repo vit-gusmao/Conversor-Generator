@@ -160,12 +160,28 @@
       "extension": ".xlsx",
       "description": "Planilha tipada com proveniência por célula.",
       "available": true
+    },
+    {
+      "format": "fields_xlsx",
+      "mime_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "extension": ".xlsx",
+      "description": "Planilha de campos: uma linha por registro, colunas = rótulos.",
+      "available": true
+    },
+    {
+      "format": "fields_csv",
+      "mime_type": "text/csv; charset=utf-8",
+      "extension": ".csv",
+      "description": "Campos em CSV (perfil excel_br por padrão).",
+      "available": true
     }
   ],
   "ocr": {
-    "available": false,
-    "selected": null,
-    "engines": []
+    "available": true,
+    "selected": "minicpm-ocr",
+    "engines": [
+      "minicpm-ocr"
+    ]
   },
   "limits": {
     "max_bytes": 52428800,
@@ -183,8 +199,8 @@
     "max_files_per_batch": null
   },
   "assistant": {
-    "enabled": false,
-    "model": "qwen3.5:4b",
+    "enabled": true,
+    "model": "qwen3.5:9b-q4_K_M",
     "local": true
   },
   "features": {

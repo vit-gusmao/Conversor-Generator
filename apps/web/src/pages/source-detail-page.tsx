@@ -11,7 +11,7 @@ import { useEnsureSession } from '@/hooks/use-session';
 import { useSourceRoots, useSources, useValidateSource, sourceKeys } from '@/hooks/use-sources';
 import { explainError } from '@/lib/errors';
 import { formatBytes, formatDateTime, formatNumber } from '@/lib/format';
-import { listImportItems, getImport } from '@/services/sources';
+import { listImportItems, getImport, listSourceImports } from '@/services/sources';
 import { toast } from '@/stores/ui';
 
 export function SourceDetailPage() {
@@ -145,13 +145,12 @@ function RecentImports({ sourceId }: { sourceId: string }) {
   const query = useQuery({
     queryKey: [...sourceKeys.list, sourceId, 'imports'],
     queryFn: async () => {
-      // No list-by-source endpoint: read from the last import id stored when
-      // the user started one in this browser.
+      const history = await listSourceImports(sourceId);
       const stored = window.localStorage.getItem(`pdf2x.lastImport.${sourceId}`);
-      if (!stored) return null;
+      if (!stored) return { history, latest: null };
       const record = await getImport(stored);
       const items = await listImportItems(stored);
-      return { record, items };
+      return { history, latest: { record, items } };
     },
     staleTime: 5_000,
   });
@@ -163,23 +162,23 @@ function RecentImports({ sourceId }: { sourceId: string }) {
       </CardHeader>
       <CardContent className="space-y-2 text-sm">
         {query.isLoading ? <p className="text-muted">Carregando…</p> : null}
-        {!query.isLoading && !query.data ? (
+        {!query.isLoading && (query.data?.history.length ?? 0) === 0 && !query.data?.latest ? (
           <p className="text-muted">
             Nenhuma importação registrada nesta máquina. Use “Importar agora” na página de Fontes.
           </p>
         ) : null}
-        {query.data ? (
+        {query.data?.latest ? (
           <>
             <div className="flex flex-wrap items-center gap-2">
-              <Badge variant="info">{query.data.record.status}</Badge>
+              <Badge variant="info">{query.data.latest.record.status}</Badge>
               <span className="text-muted">
-                {formatNumber(query.data.record.counts.imported)} importado(s) ·{' '}
-                {formatNumber(query.data.record.counts.skipped)} ignorado(s) ·{' '}
-                {formatNumber(query.data.record.counts.failed)} falha(s)
+                {formatNumber(query.data.latest.record.counts.imported)} importado(s) ·{' '}
+                {formatNumber(query.data.latest.record.counts.skipped)} ignorado(s) ·{' '}
+                {formatNumber(query.data.latest.record.counts.failed)} falha(s)
               </span>
             </div>
             <ul className="divide-y divide-border/60 text-xs">
-              {query.data.items.map((item) => (
+              {query.data.latest.items.map((item) => (
                 <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 py-1">
                   <span className="truncate">{item.relative_path}</span>
                   <span className="flex items-center gap-2 text-muted">
@@ -195,6 +194,7 @@ function RecentImports({ sourceId }: { sourceId: string }) {
             </ul>
           </>
         ) : null}
+        {(query.data?.history ?? []).map((item) => <p key={item.id} className="text-xs text-muted">{formatDateTime(item.created_at)} · {item.status} · {item.counts.imported} convertido(s)</p>)}
       </CardContent>
     </Card>
   );

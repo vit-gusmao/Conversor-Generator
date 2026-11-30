@@ -1,8 +1,10 @@
-"""Model coordinator: one Ollama model loaded at a time (plano 01/D14).
+"""Model-use coordinator: one active model at a time per converter process (plano 01/D14).
 
-`OLLAMA_MAX_LOADED_MODELS=1` is set on the owner's machine, so the OCR
-(MiniCPM) and the assistant (qwen3.5:9b) must take turns. The coordinator is a
-process-wide singleton shared by both consumers:
+The Ollama server must be configured separately with
+`OLLAMA_MAX_LOADED_MODELS=1` when a global loaded-model limit is required. This
+coordinator is only process-local and does not unload models itself; the clients
+request `keep_alive=0` so Ollama unloads each model after its response. Within
+one process, the coordinator is a singleton shared by both consumers:
 
 - `use(model, kind, priority, cancel_check)` is a priority queue (ocr=0,
   chat=10 — plano 05/D11): a waiting chat request takes priority at the next

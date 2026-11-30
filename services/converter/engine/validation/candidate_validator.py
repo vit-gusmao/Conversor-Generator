@@ -148,14 +148,17 @@ def validate_plan(plan: WorkbookPlan, ir: DocumentIR) -> list[ValidationCheck]:
     # consolidated tab is a derived copy (its "Aba"/"Página" columns are added
     # by the resolver), so counting it would dilute a real provenance failure.
     source_sheets = [sheet for sheet in sheets if sheet.kind != SHEET_CONSOLIDATED]
-    cells_without_source = [
+    content_cells = [
         cell
         for sheet in source_sheets
         for row in sheet.rows
         for cell in row
-        if cell is not None and cell.element_id is None
+        if cell is not None and cell.origin != "generated"
     ]
-    total_cells = sum(1 for s in source_sheets for r in s.rows for c in r if c is not None)
+    cells_without_source = [
+        cell for cell in content_cells if cell.element_id is None
+    ]
+    total_cells = len(content_cells)
     ratio = (len(cells_without_source) / total_cells) if total_cells else 0.0
     checks.append(
         ValidationCheck(

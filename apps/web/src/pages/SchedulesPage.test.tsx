@@ -112,8 +112,10 @@ describe('SchedulesPage', () => {
       schedule({ id: 'sch_3', name: 'Pausada', enabled: false }),
     ]);
     renderPage();
-    expect(await screen.findByRole('button', { name: /Pausar/i })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Retomar/i })).toBeInTheDocument();
+    // The global pause control is visible before schedules finish loading; wait
+    // for the schedule-specific action instead of matching that global button.
+    expect(await screen.findByRole('button', { name: /^Pausar$/i })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: /^Retomar$/i })).toBeInTheDocument();
   });
 
   it('explains that schedules need a running runtime', async () => {

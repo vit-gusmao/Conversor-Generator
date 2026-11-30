@@ -1,0 +1,18 @@
+{
+  "version": 2,
+  "rules": [
+    { "kind": "once", "at_local": "2026-12-01T08:30" },
+    { "kind": "daily", "times": ["08:00", "18:30"] },
+    { "kind": "weekly", "days": ["mon", "wed", "fri"], "times": ["08:00"] },
+    { "kind": "monthly", "days_of_month": [1, 15, 31], "times": ["08:00"] },
+    { "kind": "interval", "every": 6, "unit": "hours", "anchor_at": "2026-11-29T08:00:00-03:00" }
+  ],
+  "outputs": {
+    "formats": ["fields_xlsx", "xlsx"],
+    "consolidated": { "enabled": true, "format": "xlsx", "filename_template": "{automacao}_{data}" },
+    "write_to_folder": { "enabled": true, "root_id": "root-write-1", "relative_path": "convertidos", "mirror_subfolders": true, "conflict": "suffix" },
+    "collection_id": null
+  },
+  "folder": { "name": "2026", "relative_path": "2026", "pdf_count_direct": 3, "has_children": true },
+  "settings": { "paused": false }
+}

@@ -143,6 +143,53 @@ def test_stale_worker_cannot_finalize_reclaimed_run(api_client, tmp_path: Path):
     assert result.run_id == run_id
 
 
+def test_lease_loss_during_export_rolls_back_published_artifact(api_client, tmp_path: Path):
+    from automation.executor import AutomationExecutor
+    from automation.output_writer import OutputPublicationAborted, _PublicationBatch
+    from automation.scheduler import AutomationScheduler
+    from models.db import AutomationRunRow, get_session_factory
+
+    owner, _, schedule, _ = _prepare(api_client, tmp_path)
+    run_id = _manual_run(schedule["id"], owner["id"], uuid.uuid4().hex)
+    session = get_session_factory()()
+    try:
+        lease = AutomationScheduler(worker_id="export-worker").claim_run(
+            session, run_id=run_id, owner_id=owner["id"],
+        )
+        session.commit()
+    finally:
+        session.close()
+    assert lease is not None
+
+    executor = AutomationExecutor()
+    executor._fence = lease.fence
+    first = tmp_path / "first.xlsx"
+    second = tmp_path / "second.xlsx"
+    first.write_bytes(b"prior approved output")
+    checks = 0
+
+    def lose_lease_after_first_publish():
+        nonlocal checks
+        checks += 1
+        if checks == 2:
+            session = get_session_factory()()
+            try:
+                run = session.get(AutomationRunRow, run_id)
+                run.fence += 1
+                session.commit()
+            finally:
+                session.close()
+        return executor._publication_guard(run_id)
+
+    with pytest.raises(OutputPublicationAborted, match="reclaimed"):
+        with _PublicationBatch(lose_lease_after_first_publish) as batch:
+            batch.write(first, b"stale worker output")
+            batch.write(second, b"must not publish")
+
+    assert first.read_bytes() == b"prior approved output"
+    assert not second.exists()
+
+
 def test_cancel_before_start_finishes_cancelled_and_persists(api_client, tmp_path: Path):
     from automation.executor import AutomationExecutor
     from models.db import AutomationRunRow, get_session_factory
@@ -213,57 +260,3 @@ def test_recovery_keeps_cancellation_and_does_not_execute(api_client, tmp_path: 
 
     result = AutomationExecutor().advance(run_id, owner["id"])
     assert result.state == "cancelled"
-
-
-def test_index_request_keeps_run_in_waiting_children_then_succeeds(api_client, tmp_path: Path):
-    """A RAG-enabled occurrence is not finished as `partial` prematurely."""
-    from automation.executor import AutomationExecutor
-    from knowledge.job_runner import KnowledgeJobRunner
-    from models.db import AutomationRunRow, get_session_factory
-
-    owner, source, schedule, root = _prepare(api_client, tmp_path, content="rag " * 600)
-    collection = api_client.post(
-        "/api/v1/knowledge/collections",
-        json={"name": f"col-{uuid.uuid4().hex[:6]}"},
-        headers=owner["headers"],
-    ).json()["collection_id"]
-
-    run_id = _manual_run(schedule["id"], owner["id"], uuid.uuid4().hex)
-    session = get_session_factory()()
-    try:
-        run = session.get(AutomationRunRow, run_id)
-        snapshot = dict(run.snapshot_json or {})
-        snapshot["index_collection_id"] = collection
-        run.snapshot_json = snapshot
-        session.commit()
-    finally:
-        session.close()
-
-    progress = AutomationExecutor().advance(run_id, owner["id"])
-    # The index job runs in its own thread: it may already have finalized the
-    # occurrence by the time advance returns. Either way it must never be
-    # reported as `partial` merely because indexing was queued.
-    assert progress.state in {"waiting_children", "succeeded"}, progress.state
-    assert progress.state != "partial"
-
-    session = get_session_factory()()
-    try:
-        run = session.get(AutomationRunRow, run_id)
-        job_id = run.index_job_id
-    finally:
-        session.close()
-    assert job_id
-
-    # The durable job completes and finalizes the waiting occurrence. The
-    # job runs in its own thread, so poll until the occurrence is terminal
-    # instead of assuming one specific intermediate state.
-    for _ in range(200):
-        detail = api_client.get(
-            f"/api/v1/schedule-runs/{run_id}", headers=owner["headers"]
-        ).json()
-        if detail["state"] in {
-            "succeeded", "partial", "no_changes", "failed", "cancelled"
-        }:
-            break
-        time.sleep(0.05)
-    assert detail["state"] == "succeeded", detail

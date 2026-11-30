@@ -22,6 +22,8 @@ describe('normalizeConversionOptions', () => {
       'xlsx',
       'txt',
       'csv',
+      'fields_xlsx',
+      'fields_csv',
     ]);
   });
 

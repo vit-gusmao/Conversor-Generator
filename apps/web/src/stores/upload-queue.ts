@@ -9,8 +9,8 @@
  */
 
 import { create } from 'zustand';
-import type { ConversionOptionsV2 } from '@pdf2x/contracts';
-import { defaultConversionOptions } from '@pdf2x/contracts';
+import type { ConversionOptionsV2, ConversionOptionsV3 } from '@pdf2x/contracts';
+import { defaultConversionOptions, defaultSpreadsheetOptions } from '@pdf2x/contracts';
 import { documentKindFromName } from '@/lib/validate-file';
 import {
   loadPersistedUploads,
@@ -29,7 +29,7 @@ export interface UploadItem {
   filename: string;
   size: number;
   kind: UploadItemKind;
-  options: ConversionOptionsV2;
+  options: ConversionOptionsV2 | ConversionOptionsV3;
   state: UploadItemState;
   uploadId?: string;
   conversionId?: string;
@@ -42,8 +42,10 @@ export type UploadItemPatch = Partial<Omit<UploadItem, 'clientItemId'>>;
 interface UploadQueueState {
   items: UploadItem[];
   hydrated: boolean;
-  enqueueFiles: (files: File[], defaults: ConversionOptionsV2) => void;
+  enqueueFiles: (files: File[], defaults: ConversionOptionsV2, spreadsheetDefaults?: ConversionOptionsV3) => void;
+  setOptionsForQueued: (defaults: ConversionOptionsV2, spreadsheetDefaults?: ConversionOptionsV3) => void;
   setFile: (clientItemId: string, file: File) => void;
+  reorderItems: (sourceId: string, targetId: string) => void;
   removeItem: (clientItemId: string) => void;
   setItemState: (clientItemId: string, patch: UploadItemPatch) => void;
   clearFinished: () => void;
@@ -74,22 +76,33 @@ function kindFromName(name: string): UploadItemKind {
   return documentKindFromName(name);
 }
 
-function cloneOptions(options: ConversionOptionsV2): ConversionOptionsV2 {
+function cloneOptions(options: ConversionOptionsV2): ConversionOptionsV2;
+function cloneOptions(options: ConversionOptionsV3): ConversionOptionsV3;
+function cloneOptions(options: ConversionOptionsV2 | ConversionOptionsV3): ConversionOptionsV2 | ConversionOptionsV3;
+function cloneOptions(options: ConversionOptionsV2 | ConversionOptionsV3): ConversionOptionsV2 | ConversionOptionsV3 {
   return {
     schema_version: options.schema_version,
     target_formats: [...options.target_formats],
     ocr: { ...options.ocr, languages: [...options.ocr.languages] },
     text: { ...options.text },
     csv: { ...options.csv, table_ids: options.csv.table_ids ? [...options.csv.table_ids] : null },
-  };
+    ...(options.schema_version === 3 ? { spreadsheet: { ...options.spreadsheet, sheet_names: options.spreadsheet.sheet_names ? [...options.spreadsheet.sheet_names] : null } } : {}),
+  } as ConversionOptionsV2 | ConversionOptionsV3;
 }
 
-function optionsForKind(defaults: ConversionOptionsV2, kind: UploadItemKind): ConversionOptionsV2 {
+function optionsForKind(
+  defaults: ConversionOptionsV2,
+  kind: UploadItemKind,
+  spreadsheetDefaults?: ConversionOptionsV3,
+): ConversionOptionsV2 | ConversionOptionsV3 {
   const base = cloneOptions(defaults ?? defaultConversionOptions('pdf'));
   // An image can only be delivered as TXT; asking for xlsx/csv is a 400.
   if (kind === 'image') return { ...base, target_formats: ['txt'] };
   // A spreadsheet keeps the spreadsheet formats (fields_* join the menu in P2).
-  if (kind === 'spreadsheet') return { ...base, target_formats: ['xlsx', 'txt', 'csv'] };
+  if (kind === 'spreadsheet') {
+    const sheet = cloneOptions(spreadsheetDefaults ?? defaultSpreadsheetOptions());
+    return { ...sheet, ...base, schema_version: 3, target_formats: ['xlsx', 'txt', 'csv'], spreadsheet: sheet.spreadsheet };
+  }
   return base;
 }
 
@@ -118,7 +131,7 @@ export const useUploadQueue = create<UploadQueueState>((set, get) => ({
   items: [],
   hydrated: false,
 
-  enqueueFiles: (files, defaults) => {
+  enqueueFiles: (files, defaults, spreadsheetDefaults) => {
     if (!files || files.length === 0) return;
     const added: UploadItem[] = files.map((file) => {
       const kind = kindFromName(file.name);
@@ -128,11 +141,22 @@ export const useUploadQueue = create<UploadQueueState>((set, get) => ({
         filename: file.name,
         size: file.size,
         kind,
-        options: optionsForKind(defaults, kind),
+        options: optionsForKind(defaults, kind, spreadsheetDefaults),
         state: 'queued',
       };
     });
     set((state) => ({ items: [...state.items, ...added] }));
+    persist(get().items);
+  },
+
+  setOptionsForQueued: (defaults, spreadsheetDefaults) => {
+    set((state) => ({
+      items: state.items.map((item) =>
+        ['queued', 'failed', 'cancelled', 'needs_reselection'].includes(item.state)
+          ? { ...item, options: optionsForKind(defaults, item.kind, spreadsheetDefaults) }
+          : item,
+      ),
+    }));
     persist(get().items);
   },
 
@@ -147,7 +171,9 @@ export const useUploadQueue = create<UploadQueueState>((set, get) => ({
               filename: file.name,
               size: file.size,
               kind,
-              options: optionsForKind(item.options, kind),
+              options: kind === item.kind
+                ? cloneOptions(item.options)
+                : optionsForKind(defaultConversionOptions('pdf'), kind),
               state: 'queued',
               uploadedBytes: undefined,
               error: undefined,
@@ -156,6 +182,21 @@ export const useUploadQueue = create<UploadQueueState>((set, get) => ({
       ),
     }));
     persist(get().items);
+  },
+
+  reorderItems: (sourceId, targetId) => {
+    if (sourceId === targetId) return;
+    set((state) => {
+      const source = state.items.findIndex((item) => item.clientItemId === sourceId);
+      const target = state.items.findIndex((item) => item.clientItemId === targetId);
+      if (source < 0 || target < 0) return state;
+      const items = [...state.items];
+      const [moved] = items.splice(source, 1);
+      if (!moved) return state;
+      items.splice(target, 0, moved);
+      persist(items);
+      return { items };
+    });
   },
 
   removeItem: (clientItemId) => {

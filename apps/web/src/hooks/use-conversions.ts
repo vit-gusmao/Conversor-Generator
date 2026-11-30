@@ -16,7 +16,6 @@ import {
   deleteConversion,
   downloadExcel,
   downloadExport,
-  getCapabilities,
   getConversion,
   getPreview,
   getResult,
@@ -24,7 +23,6 @@ import {
   listExports,
   retryConversion,
   uploadConversion,
-  type Capabilities,
   type ConversionArtifact,
   type CreateConversionResponse,
   type ListConversionsParams,
@@ -61,6 +59,7 @@ export interface HistoryFilters {
   q?: string | null;
   page?: number;
   page_size?: number;
+  origin?: 'all' | 'upload' | 'source_import' | 'chat_attachment' | null;
 }
 
 export function useConversions(filters: HistoryFilters = {}) {
@@ -69,6 +68,7 @@ export function useConversions(filters: HistoryFilters = {}) {
     q: filters.q ?? null,
     page: filters.page ?? 1,
     page_size: filters.page_size ?? 20,
+    origin: filters.origin ?? null,
   };
 
   return useQuery<Paginated<ConversionListItem>>({
@@ -127,15 +127,6 @@ export function useUploadConversion() {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.conversions.all });
     },
-  });
-}
-
-export function useCapabilities() {
-  return useQuery<Capabilities>({
-    queryKey: ['capabilities'],
-    queryFn: getCapabilities,
-    staleTime: 5 * 60_000,
-    retry: 1,
   });
 }
 

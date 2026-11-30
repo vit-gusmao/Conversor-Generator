@@ -43,7 +43,7 @@ describe('useUploadQueue', () => {
     const imageItem = items.find((item) => item.filename === 'foto.png');
 
     expect(pdfItem?.kind).toBe('pdf');
-    expect(pdfItem?.options.target_formats).toEqual(['xlsx', 'txt', 'csv']);
+    expect(pdfItem?.options.target_formats).toEqual(['xlsx', 'txt', 'csv', 'fields_xlsx', 'fields_csv']);
     expect(imageItem?.kind).toBe('image');
     expect(imageItem?.options.target_formats).toEqual(['txt']);
   });

@@ -17,7 +17,7 @@ from fastapi.responses import StreamingResponse
 
 from api.batch_service import BatchService
 from api.deps import DEVICE_COOKIE, ApiError, current_user
-from api.schemas import BatchRetryRequest, CreateBatchRequest, RegisterBatchItemRequest
+from api.schemas import BatchRetryRequest, CreateBatchRequest, RegisterBatchItemRequest, UpdateBatchRequest
 from api.sse import resolve_stream_user, resume_cursor
 
 router = APIRouter(prefix="/api/v1/batches", tags=["batches"])
@@ -31,7 +31,36 @@ def create_batch(
     body: CreateBatchRequest,
     user: dict[str, Any] = Depends(current_user),
 ) -> dict[str, Any]:
-    return service.create_batch(owner_id=user["id"], client_batch_key=body.client_batch_key)
+    return service.create_batch(
+        owner_id=user["id"],
+        client_batch_key=body.client_batch_key,
+        name=body.name,
+        options=body.options,
+        auto_seal=body.auto_seal,
+    )
+
+
+@router.get("")
+def list_batches(
+    cursor: str | None = Query(default=None),
+    limit: int | None = Query(default=None, ge=1, le=200),
+    user: dict[str, Any] = Depends(current_user),
+) -> dict[str, Any]:
+    return service.list_batches(owner_id=user["id"], cursor=cursor, limit=limit)
+
+
+@router.patch("/{batch_id}")
+def update_batch(
+    batch_id: str,
+    body: UpdateBatchRequest,
+    user: dict[str, Any] = Depends(current_user),
+) -> dict[str, Any]:
+    return service.update_batch(
+        owner_id=user["id"],
+        batch_id=batch_id,
+        values=body.model_dump(),
+        fields_set=set(body.model_fields_set),
+    )
 
 
 @router.get("/{batch_id}")

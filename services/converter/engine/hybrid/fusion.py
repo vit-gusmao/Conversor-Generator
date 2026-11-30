@@ -16,6 +16,7 @@ The decision travels to the audit `decisions` table and every block carries
 
 from __future__ import annotations
 
+import hashlib
 import statistics
 import uuid
 from dataclasses import dataclass
@@ -85,6 +86,57 @@ def _tokens_from(
     return tokens
 
 
+def _tokens_from_lines(
+    lines: list[str], region: LayoutRegion, page_number: int, engine_name: str
+) -> list[dict]:
+    """Approximate word boxes for structured OCR rows with explicit cell order."""
+    x0, y0, x1, y1 = region.bbox_pt
+    row_height = (y1 - y0) / max(1, len(lines))
+    tokens: list[dict] = []
+    for row_index, line in enumerate(lines):
+        words = line.split()
+        if not words:
+            continue
+        widths = [max(1, len(word)) for word in words]
+        total = sum(widths)
+        left = x0
+        for word, weight in zip(words, widths):
+            right = left + (x1 - x0) * weight / total
+            tokens.append(
+                {
+                    "element_id": _stable_ocr_token_id(
+                        region.region_id, page_number, len(tokens), word, left, right,
+                        y0 + row_index * row_height, y0 + (row_index + 1) * row_height,
+                    ),
+                    "text": word,
+                    "bbox": [left, y0 + row_index * row_height, right, y0 + (row_index + 1) * row_height],
+                    "page_number": page_number,
+                    "origin": ORIGIN_OCR,
+                    "confidence": 0.60,
+                    "engine": engine_name,
+                    "index": len(tokens),
+                }
+            )
+            left = right
+    return tokens
+
+
+def _stable_ocr_token_id(
+    region_id: str,
+    page_number: int,
+    index: int,
+    text: str,
+    x0: float,
+    x1: float,
+    y0: float,
+    y1: float,
+) -> str:
+    material = "|".join(
+        [region_id, str(page_number), str(index), text, *(f"{value:.3f}" for value in (x0, y0, x1, y1))]
+    )
+    return "tok_" + hashlib.sha256(material.encode("utf-8")).hexdigest()[:12]
+
+
 @dataclass
 class FusionOutcome:
     fused: FusedRegion
@@ -106,28 +158,41 @@ def fuse_region(
     warnings: list[str] = []
     visible_native = [word for word in native_words if word.visible and not word.suspicious]
 
-    # Rule 7: tables take their structure from the VLM, cells from native words.
-    if region.category == "table" and ocr is not None and ocr.table is not None:
+    # Rule 7: structured VLM output preserves cell/row boundaries. OTSL can be
+    # emitted even for a layout region labeled text, so use its parsed rows
+    # instead of discarding it as one overlapping OCR line.
+    if ocr is not None and ocr.table is not None and (
+        region.category == "table" or ocr.structured_rows
+    ):
         table = ocr.table
-        token_texts = _tokens_from_table(table, native_words, page_number, engine_name)
+        structured_otsl = ocr.structured_rows
+        token_texts = (
+            _tokens_from_lines(ocr.lines, region, page_number, engine_name)
+            if structured_otsl
+            else _tokens_from_table(table, native_words, page_number, engine_name)
+        )
         fused = FusedRegion(
             region=region,
-            text=ocr.raw_text,
+            text="\n".join(ocr.lines) if structured_otsl else ocr.raw_text,
             tokens=token_texts,
-            text_source="mixed",
+            text_source="ocr" if structured_otsl else "mixed",
             agreement=region.score,
-            decision_code="table_vlm",
+            decision_code="otsl_structured" if structured_otsl else "table_vlm",
             table=table,
         )
         return FusionOutcome(
             fused=fused,
             decision={
-                "decision_code": "table_vlm",
+                "decision_code": "otsl_structured" if structured_otsl else "table_vlm",
                 "accepted": True,
                 "algorithm": "hybrid_fusion_v1",
                 "subject": f"region:{region.region_id}",
                 "page_number": page_number,
-                "payload": {"rows": table.n_rows, "cols": table.n_cols},
+                "payload": {
+                    "rows": table.n_rows,
+                    "cols": table.n_cols,
+                    "structured_rows": structured_otsl,
+                },
             },
         )
 

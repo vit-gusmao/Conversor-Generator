@@ -28,7 +28,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 #: The revision every current model set corresponds to (`alembic heads`).
-HEAD_REVISION = "d8a2c4e61b15"
+HEAD_REVISION = "c1d3e5f7a9b2"
 #: Every revision this build understands, oldest first. A test keeps this equal
 #: to the revisions in `migrations/versions`.
 KNOWN_REVISIONS: tuple[str, ...] = (
@@ -41,6 +41,12 @@ KNOWN_REVISIONS: tuple[str, ...] = (
     "d5e0a7c31b92",
     "c7e1a3f95d02",
     "d8a2c4e61b15",
+    "c9b3e5f72a84",
+    "f5a7c1d9e204",
+    "e4b7a2c9d601",
+    "a4b6c8d0e2f1",
+    "b9d3e7f1a6c2",
+    "c1d3e5f7a9b2",
 )
 BACKUP_KEEP = 5
 LOCK_NAME = ".migrate.lock"
@@ -215,6 +221,37 @@ def _sqlite_file(engine) -> Path | None:
     return Path(database)
 
 
+def _dedupe_legacy_chat_requests(engine) -> int:
+    """Keep the oldest user row before init_db creates its partial unique index."""
+    from sqlalchemy import inspect as sa_inspect, text
+
+    inspector = sa_inspect(engine)
+    if not {"chat_messages", "conversations"}.issubset(set(inspector.get_table_names())):
+        return 0
+    columns = {column["name"] for column in inspector.get_columns("chat_messages")}
+    if not {"id", "conversation_id", "request_id", "role", "created_at"}.issubset(columns):
+        return 0
+    with engine.begin() as conn:
+        result = conn.execute(text("""
+            DELETE FROM chat_messages
+            WHERE role = 'user' AND request_id IS NOT NULL
+              AND id IN (
+                SELECT duplicate.id
+                FROM chat_messages AS duplicate
+                WHERE duplicate.role = 'user' AND duplicate.request_id IS NOT NULL
+                  AND EXISTS (
+                    SELECT 1 FROM chat_messages AS earlier
+                    WHERE earlier.role = 'user'
+                      AND earlier.conversation_id = duplicate.conversation_id
+                      AND earlier.request_id = duplicate.request_id
+                      AND (earlier.created_at < duplicate.created_at
+                        OR (earlier.created_at = duplicate.created_at AND earlier.id < duplicate.id))
+                  )
+              )
+        """))
+        return max(0, result.rowcount or 0)
+
+
 # --------------------------------------------------------------------------- #
 # Entry point
 # --------------------------------------------------------------------------- #
@@ -243,7 +280,12 @@ def run_startup_migrations(
                 f"(revisão {before}). Atualize o aplicativo; nenhuma alteração foi feita."
             )
 
+        collapsed_chat_rows = _dedupe_legacy_chat_requests(engine)
         changes = list(schema_gaps(engine))
+        if collapsed_chat_rows:
+            changes.append(
+                f"chat_messages: {collapsed_chat_rows} duplicatas idempotentes consolidadas"
+            )
         if before != HEAD_REVISION:
             changes.append(f"revisão {before or 'ausente'} -> {HEAD_REVISION}")
 

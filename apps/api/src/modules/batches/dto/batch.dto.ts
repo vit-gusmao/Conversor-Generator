@@ -1,6 +1,7 @@
 import { Type } from 'class-transformer';
 import {
   IsIn,
+  IsBoolean,
   IsInt,
   IsObject,
   IsOptional,
@@ -16,6 +17,48 @@ export class CreateBatchDto {
   @MinLength(1, { message: 'client_batch_key é obrigatório' })
   @MaxLength(128, { message: 'client_batch_key deve ter no máximo 128 caracteres' })
   client_batch_key!: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(160)
+  name?: string;
+
+  @IsOptional()
+  @IsObject()
+  options?: Record<string, unknown>;
+
+  @IsOptional()
+  @IsBoolean()
+  auto_seal?: boolean;
+}
+
+export class UpdateBatchDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(160)
+  name?: string;
+
+  @IsOptional()
+  @IsObject()
+  options?: Record<string, unknown>;
+
+  @IsOptional()
+  @IsBoolean()
+  auto_seal?: boolean;
+}
+
+export class ListBatchesQueryDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(512)
+  cursor?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(200)
+  limit?: number;
 }
 
 export class RegisterBatchItemDto {

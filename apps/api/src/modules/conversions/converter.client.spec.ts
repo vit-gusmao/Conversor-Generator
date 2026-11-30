@@ -33,6 +33,13 @@ describe('ConverterClient', () => {
     const result = await client.enqueue({
       runId: 'run-1',
       conversionId: 'conv-1',
+      ownerId: 'owner-1',
+      origin: 'chat_attachment',
+      documentId: 'doc-1',
+      mimeType: 'application/pdf',
+      sizeBytes: 123,
+      sha256: 'a'.repeat(64),
+      pageCount: 1,
       storageKey: 'ab/hash.pdf',
       filename: 'holerite.pdf',
       options: { maxPages: 50, ocr: true },
@@ -49,6 +56,13 @@ describe('ConverterClient', () => {
     expect(payload).toMatchObject({
       run_id: 'run-1',
       conversion_id: 'conv-1',
+      owner_id: 'owner-1',
+      origin: 'chat_attachment',
+      document_id: 'doc-1',
+      mime_type: 'application/pdf',
+      size_bytes: 123,
+      sha256: 'a'.repeat(64),
+      page_count: 1,
       storage_key: 'ab/hash.pdf',
       filename: 'holerite.pdf',
       options: { max_pages: 50, ocr: true },
@@ -132,6 +146,34 @@ describe('ConverterClient', () => {
     expect(state.stats).toMatchObject({ pages_total: 3 });
     expect(state.events).toHaveLength(1);
     expect(fetchMock.mock.calls[0][0]).toBe('http://engine.local/internal/v1/jobs/run-1');
+  });
+
+  it('waits for an asynchronously dispatched conversion job to become visible', async () => {
+    fetchMock
+      .mockResolvedValueOnce(new Response('not enqueued yet', { status: 404 }))
+      .mockResolvedValueOnce(jsonResponse({ run_id: 'run-1', conversion_id: 'conv-1', status: 'queued' }));
+
+    const state = await client.waitForRun('run-1', 'conv-1', { timeoutMs: 100, pollIntervalMs: 1 });
+
+    expect(state).toMatchObject({ run_id: 'run-1', conversion_id: 'conv-1', status: 'queued' });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns a stable NOT_READY error when an enqueued job never appears', async () => {
+    fetchMock.mockResolvedValue(new Response('not enqueued', { status: 404 }));
+
+    const error = await captureApiErrorAsync(() =>
+      client.waitForRun('run-missing', 'conv-missing', { timeoutMs: 10, pollIntervalMs: 1 }),
+    );
+
+    expect(error.status).toBe(409);
+    expect(error.code).toBe('NOT_READY');
+    expect(error.details).toMatchObject({
+      reason: 'converter_run_not_visible',
+      conversion_id: 'conv-missing',
+      run_id: 'run-missing',
+      timeout_ms: 10,
+    });
   });
 
   it('streams the download with engine headers', async () => {

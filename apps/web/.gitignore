@@ -7,4 +7,6 @@ dist-ssr
 !.env.example
 coverage
 .vite
+test-results/
+playwright-report/
 *.tsbuildinfo

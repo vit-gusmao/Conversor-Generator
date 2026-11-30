@@ -1,0 +1,52 @@
+{
+  "requests": [
+    {
+      "conversion_ids": ["conv-1", "conv-2"],
+      "kind": "zip",
+      "formats": ["fields_xlsx", "original"],
+      "options": { "folders_by_document": true }
+    },
+    {
+      "batch_id": "batch-1",
+      "kind": "consolidated",
+      "consolidated_format": "xlsx",
+      "options": { "one_row_per_document": true, "include_meta_columns": true }
+    }
+  ],
+  "responses": [
+    {
+      "bundle_id": "bundle-queued",
+      "owner_id": "owner-1",
+      "batch_id": null,
+      "kind": "zip",
+      "formats": ["fields_xlsx", "original"],
+      "consolidated_format": null,
+      "status": "queued",
+      "progress": 0,
+      "filename": null,
+      "size_bytes": null,
+      "included_count": 0,
+      "skipped": [],
+      "error_code": null,
+      "created_at": "2026-11-29T00:00:00Z",
+      "expires_at": null
+    },
+    {
+      "bundle_id": "bundle-ready",
+      "owner_id": "owner-1",
+      "batch_id": "batch-1",
+      "kind": "consolidated",
+      "formats": [],
+      "consolidated_format": "xlsx",
+      "status": "ready",
+      "progress": 1,
+      "filename": "lote_alpha_excel_unico.xlsx",
+      "size_bytes": 2048,
+      "included_count": 2,
+      "skipped": [{ "conversion_id": "conv-missing", "reason": "not_ready" }],
+      "error_code": null,
+      "created_at": "2026-11-29T00:00:00Z",
+      "expires_at": "2026-12-06T00:00:00Z"
+    }
+  ]
+}

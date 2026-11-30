@@ -17,6 +17,7 @@ from worker.tasks import execute_run
 
 def _cmd_models_install_layout(from_dir: Path | None) -> int:
     """P1-T4/D7: copia artefatos do PP-DocLayoutV3 para o diretório padrão."""
+    import json
     import shutil
 
     from models.layout_manifest import verify
@@ -24,16 +25,23 @@ def _cmd_models_install_layout(from_dir: Path | None) -> int:
     source = from_dir or settings.layout_model_dir_resolved
     target = settings.layout_model_dir_resolved
     if source.resolve() != target.resolve():
-        required = ("model.safetensors", "model.onnx", "config.json", "preprocessor_config.json")
-        present = [name for name in required if (source / name).exists()]
-        if not present:
-            print(f"artefatos do modelo não encontrados em {source}", file=sys.stderr)
+        source_status = verify(source)
+        if not source_status.ok:
+            print(
+                f"modelo de origem inválido em {source}: "
+                f"{source_status.missing or source_status.reason}",
+                file=sys.stderr,
+            )
             return 2
+        manifest = json.loads((source / "MANIFEST.json").read_text(encoding="utf-8"))
+        present = sorted((manifest.get("files") or {}).keys())
         target.mkdir(parents=True, exist_ok=True)
         for name in present + ["MANIFEST.json"]:
             item = source / name
-            if item.exists():
-                shutil.copy2(item, target / name)
+            if not item.is_file() or item.resolve().parent != source.resolve():
+                print(f"arquivo de modelo inválido no manifesto: {name}", file=sys.stderr)
+                return 2
+            shutil.copy2(item, target / name)
     status = verify(target)
     if not status.ok:
         print(f"modelo inválido: {status.missing or status.reason}", file=sys.stderr)
@@ -50,7 +58,7 @@ def _cmd_roots_list() -> int:
     try:
         rows = SourceRepository().list_roots(session, owner_id="*")
         for root in rows:
-            print(f"{root.root_id}	local	{root.base_path}")
+            print(f"{root.id}\t{root.runtime_id}\t{root.canonical_path}")
     finally:
         session.close()
     return 0
@@ -61,6 +69,10 @@ def _cmd_roots_grant(path: Path, device: str | None, write: bool) -> int:
     from sources.service import SourceService
 
     canonical = str(path.resolve())
+    is_file = Path(canonical).is_file()
+    if write and is_file:
+        print("uma raiz de escrita precisa ser uma pasta", file=sys.stderr)
+        return 2
     session = get_session_factory()()
     try:
         root = SourceService().grant_root(
@@ -69,11 +81,12 @@ def _cmd_roots_grant(path: Path, device: str | None, write: bool) -> int:
             canonical_path=canonical,
             granted_by="cli",
             grant_channel="cli",
+            access="write" if write else "read",
+            scope="file" if is_file else "directory",
         )
         session.commit()
-        print(f"ok: raiz concedida {root.get('root_id')} -> {root.get('base_path')}")
-        if write:
-            print("aviso: raiz de escrita exige D6 (plano 04); uso controlado pelo executor")
+        permission = "escrita" if write else "leitura"
+        print(f"ok: raiz de {permission} concedida {root['id']} -> {canonical}")
     finally:
         session.close()
     return 0

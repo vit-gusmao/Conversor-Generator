@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { Conversion, ConversionEvent } from '@pdf2x/contracts';
@@ -71,6 +71,7 @@ function renderPage() {
       <MemoryRouter initialEntries={['/conversions/conv-1']}>
         <Routes>
           <Route path="/conversions/:id" element={<ConversionPage />} />
+          <Route path="/conversions/:id/result" element={<span>Resultado da conversão</span>} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -112,5 +113,40 @@ describe('ConversionPage after a retry', () => {
       'conv-1',
       expect.objectContaining({ enabled: true, runId: 'run-2' }),
     );
+  });
+});
+
+describe('ConversionPage terminal actions', () => {
+  it('keeps the result on the processing page until the user opens it', async () => {
+    vi.useFakeTimers();
+    vi.mocked(useConversion).mockReturnValue({
+      isPending: false,
+      isError: false,
+      data: { ...RETRIED_CONVERSION, status: 'completed' },
+      refetch: vi.fn(),
+    } as never);
+    renderPage();
+
+    expect(screen.getByRole('link', { name: /^ver resultado$/i })).toBeInTheDocument();
+    await act(async () => {
+      vi.advanceTimersByTime(5_000);
+    });
+    expect(screen.queryByText('Resultado da conversão')).not.toBeInTheDocument();
+    vi.useRealTimers();
+  });
+
+  it('does not offer retry when the server marks the failure non-retryable', () => {
+    vi.mocked(useConversion).mockReturnValue({
+      isPending: false,
+      isError: false,
+      data: {
+        ...RETRIED_CONVERSION,
+        status: 'failed',
+        error: { code: 'INVALID_FILE', message: 'Arquivo inválido', retryable: false },
+      },
+      refetch: vi.fn(),
+    } as never);
+    renderPage();
+    expect(screen.queryByRole('button', { name: /tentar novamente/i })).not.toBeInTheDocument();
   });
 });

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from io import BytesIO
 
 from openpyxl import Workbook, load_workbook
 
@@ -92,6 +93,23 @@ def test_xlsx_pipeline_ir_tables_enable_csv_and_txt(tmp_path: Path):
     table = result.ir.tables[0]
     assert table.rows[1][0] == "00123456789"
     assert table.strategy == "spreadsheet"
+
+
+def test_spreadsheet_defaults_export_fields_from_tabular_rows(tmp_path: Path):
+    path = tmp_path / "faturas.xlsx"
+    _make_workbook(path)
+
+    result, _ = _run_pipeline(path)
+
+    fields_xlsx = next(item for item in result.exports if item.format == "fields_xlsx")
+    fields_csv = next(item for item in result.exports if item.format == "fields_csv")
+    workbook = load_workbook(BytesIO(fields_xlsx.data), data_only=True)
+    sheet = workbook["Campos"]
+    assert [sheet.cell(row=1, column=col).value for col in (1, 2)] == ["Documento", "Valor"]
+    assert sheet["A2"].value == "00123456789"
+    assert sheet["B2"].value == "1234.56"
+    assert fields_csv.data.decode("utf-8-sig").splitlines()[0] == "Documento;Valor"
+    assert fields_csv.data.decode("utf-8-sig").splitlines()[1] == "00123456789;1234.56"
 
 
 def test_csv_pipeline_preserves_multiline_and_bom(tmp_path: Path):

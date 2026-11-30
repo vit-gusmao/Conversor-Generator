@@ -18,6 +18,7 @@ import { SettingsModule } from './modules/settings/settings.module';
 import { UploadsModule } from './modules/uploads/uploads.module';
 import { UploadModule } from './upload/upload.module';
 import { AutomationModule } from './modules/automation/automation.module';
+import { BundlesModule } from './modules/bundles/bundles.module';
 
 @Module({
   imports: [
@@ -29,6 +30,7 @@ import { AutomationModule } from './modules/automation/automation.module';
     RealtimeModule,
     ConversionsModule,
     BatchesModule,
+    BundlesModule,
     UploadsModule,
     EngineProxyModule,
     AutomationModule,

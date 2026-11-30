@@ -10,6 +10,13 @@ from collections import OrderedDict
 from pathlib import Path
 
 from engine.hybrid.types import RegionOcrResult
+from engine.ocr.vlm_parsers import (
+    looks_like_otsl_table,
+    normalize_table,
+    otsl_data_table,
+    otsl_text_lines,
+    parse_otsl_table,
+)
 
 
 class VlmCache:
@@ -39,11 +46,15 @@ class VlmCache:
             return None
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
+            raw_text = payload["raw_text"]
+            structured_rows = looks_like_otsl_table(raw_text)
+            rows = parse_otsl_table(raw_text) if structured_rows else []
             result = RegionOcrResult(
                 region_id=payload["region_id"],
-                raw_text=payload["raw_text"],
-                lines=payload["lines"],
-                table=None,
+                raw_text=raw_text,
+                lines=otsl_text_lines(rows) if structured_rows else payload["lines"],
+                table=normalize_table(otsl_data_table(rows)) if structured_rows else None,
+                structured_rows=structured_rows,
                 latex=payload.get("latex"),
                 duration_ms=payload.get("duration_ms", 0),
                 model=payload.get("model", ""),

@@ -49,6 +49,7 @@ export interface ConversionRowShape {
   id: string;
   documentId: string;
   ownerId: string;
+  origin?: string;
   status: string;
   quality: string;
   progress: number;
@@ -139,6 +140,7 @@ export function toConversionListItem(
   const stats = parseJson<RunStats>(row.statsJson);
   return {
     conversion_id: row.id,
+    origin: row.origin ?? 'upload',
     status,
     progress: row.progress,
     quality: asQualityState(row.quality) ?? 'pending',

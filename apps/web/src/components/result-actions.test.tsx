@@ -84,6 +84,9 @@ async function openMenu() {
 beforeEach(() => {
   vi.mocked(downloadExcel).mockResolvedValue(new Blob(['PK']));
   vi.mocked(downloadExport).mockResolvedValue(new Blob(['x']));
+  URL.createObjectURL = vi.fn(() => 'blob:test-download');
+  URL.revokeObjectURL = vi.fn();
+  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
 });
 
 describe('ResultActions — barra única de downloads (P6-A2/D2)', () => {
@@ -120,6 +123,25 @@ describe('ResultActions — barra única de downloads (P6-A2/D2)', () => {
     await openMenu();
     fireEvent.click(await screen.findByRole('menuitem', { name: /gerar agora/i }));
     await waitFor(() => expect(createExport).toHaveBeenCalledWith('conv-1', 'csv', expect.anything()));
+  });
+
+  it('gera e baixa CSV de campos no primeiro clique, depois baixa o artefato sem regenerar', async () => {
+    const fieldsCsv = artifact('fields_csv', 'relatorio-janeiro-fields.csv');
+    vi.mocked(createExport).mockResolvedValue(fieldsCsv);
+    vi.mocked(listExports)
+      .mockResolvedValueOnce({ items: [], total: 0 })
+      .mockResolvedValue({ items: [fieldsCsv], total: 1 });
+    renderBar();
+
+    await openMenu();
+    fireEvent.click(await screen.findByRole('menuitem', { name: /campos \(\.csv\)/i }));
+    await waitFor(() => expect(createExport).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(downloadExport).toHaveBeenCalledWith('conv-1', 'exp_fields_csv'));
+
+    await openMenu();
+    fireEvent.click(await screen.findByRole('menuitem', { name: /campos \(\.csv\)/i }));
+    await waitFor(() => expect(downloadExport).toHaveBeenCalledTimes(2));
+    expect(createExport).toHaveBeenCalledTimes(1);
   });
 
   it('erro da listagem de exports é visível e permite tentar de novo (UI-15)', async () => {

@@ -50,7 +50,7 @@ nome do modelo.
 | `UploadSession`, `UploadPart` | Envio por partes e partes confirmadas |
 | `BatchEvent` | SSE agregado do lote |
 
-**Motor (SQLAlchemy).** Os 37 modelos de `services/converter/models/db.py`.
+**Motor (SQLAlchemy).** Os modelos de `services/converter/models/db.py`.
 
 | Grupo | Tabelas |
 | --- | --- |
@@ -59,8 +59,8 @@ nome do modelo.
 | Saída | `output_sheets`, `output_cells`, `cell_evidence`, `artifacts`, `export_artifacts` |
 | Auditoria | `audit_events`, `audit_issues`, `validation_results`, `coverage_rows` |
 | Telemetria | `engine_usage`, `stage_timings` |
-| Conhecimento (RAG) | `knowledge_collections`, `knowledge_chunks`, `knowledge_index_jobs` |
-| Assistente | `conversations`, `chat_messages` |
+| Conjuntos de documentos | `knowledge_collections`, `collection_documents` |
+| Assistente | `conversations`, `chat_messages`, `conversation_documents`, `chat_attachments`, `assistant_map_cache` |
 | Fluxo público (só `standalone`) | `public_users`, `public_documents`, `public_conversions`, `public_events`, `idempotency_keys` |
 | Lotes e uploads (só `standalone`) | `public_batches`, `public_batch_items`, `public_upload_sessions`, `public_upload_parts`, `public_batch_events` |
 
@@ -99,8 +99,8 @@ Em `full`, lotes e uploads vivem no Prisma (`Batch`, `BatchItem`, `UploadSession
 | `engine_jobs` | Backlog durável: `state`, `available_at`, `lease_owner`, `lease_until`, `fence`, `attempt`, `payload_ref`, `cancel_requested_at` | único `run_id, unit_key` |
 
 Tabelas do domínio de fontes e automação (importação por caminho). Todas são
-aditivas. Colunas acrescentadas depois, em `knowledge_index_jobs` e
-`automation_runs`, estão em [Colunas aditivas](#colunas-aditivas).
+aditivas. Colunas acrescentadas depois em `automation_runs` estão em
+[Colunas aditivas](#colunas-aditivas).
 
 | Tabela | Conteúdo | Chave/unicidade |
 | --- | --- | --- |
@@ -114,26 +114,29 @@ aditivas. Colunas acrescentadas depois, em `knowledge_index_jobs` e
 | `automation_runs` | Ocorrência: `occurrence_key`, snapshot, estado/fase, lease/fence, `cancel_requested_at`, `next_attempt_at` (horário mínimo de nova tentativa após falha transitória) | único global `occurrence_key` |
 | `automation_events` | Linha do tempo por ocorrência | único `run_id, sequence` |
 
-Os modelos de conhecimento e assistente:
+As coleções agrupam conversões concluídas para seleção como contexto de uma
+conversa. O assistente não mantém índice vetorial ou textual:
 
 | Tabela | Conteúdo |
 | --- | --- |
-| `knowledge_collections` | Coleção do dono, escopo, `deleted_at` |
-| `knowledge_chunks` | Trechos indexados, com `deleted_at` e unicidade `owner_id, collection_id, chunk_id` |
-| `knowledge_index_jobs` | Estado e estatísticas de cada job de indexação |
-| `conversations`, `chat_messages` | Conversas do assistente, com `deleted_at` na conversa |
+| `knowledge_collections` | Conjunto de conversões do dono, com escopo e `deleted_at` |
+| `collection_documents` | Conversões e execuções ativas associadas a um conjunto; remoções usam `removed_at` |
+| `conversation_documents` | Conversões, conjuntos e anexos selecionados para o contexto da conversa; remoções usam `removed_at` |
+| `chat_attachments` | Arquivo anexado, estado de conversão, chave de storage e estado de remoção |
+| `assistant_map_cache` | Resumo temporário em janelas para documentos maiores que o contexto direto |
+| `conversations`, `chat_messages` | Conversas e mensagens; a conversa usa `deleted_at` |
 
 ## Soft delete
 
 Exclusão lógica usa a coluna `deleted_at` (ou `deletedAt`, no Prisma):
 
-- Motor: `knowledge_collections`, `knowledge_chunks`, `conversations` e
-  `public_conversions` (`standalone`).
+- Motor: `knowledge_collections`, `conversations` e `public_conversions`
+  (`standalone`). Os vínculos com documentos e anexos usam `removed_at`.
 - Gateway: `Conversion`.
 
-Excluir uma conversão ou uma conversa do assistente marca a linha, sem apagá-la.
-Excluir uma coleção de conhecimento remove a coleção e os seus chunks. Os arquivos
-ligados a uma conversão excluída são removidos do storage conforme descrito em
+Excluir uma conversão, uma conversa do assistente ou uma coleção marca a linha
+como excluída. Os vínculos com documentos e anexos são removidos por estado.
+Os arquivos ligados a uma conversão excluída são removidos do storage conforme descrito em
 [API.md](API.md#conversões) e [STORAGE.md](STORAGE.md).
 
 ## Índices
@@ -177,9 +180,6 @@ nulos ou têm padrão, e não reescrevem dados antigos:
   cancelamento contra a publicação.
 - `public_conversions.options_json`: passa a ser preenchido em toda conversão nova.
   Conversões anteriores ficam com `NULL` e usam os padrões do tipo.
-- `knowledge_index_jobs.attempt`, `fence`, `lease_owner` e `lease_expires_at`
-  (revisão `d5e0a7c31b92`): lease e fence dos jobs de indexação. Jobs anteriores
-  recebem `attempt = 0` e `fence = 0`, sem lease.
 - `automation_runs.next_attempt_at` (revisão `d5e0a7c31b92`): horário mínimo para
   a próxima tentativa de uma ocorrência com falha transitória. `NULL` para o resto.
 
@@ -196,14 +196,17 @@ nulos ou têm padrão, e não reescrevem dados antigos:
 Cadeia do motor (ordem): `a95827baa7d8` → `c4f1a2b7d910` → `6d13f972f6c5` →
 `e08fecd3c89f` → `f2a8c61b9e73` (fontes e automação) →
 `b7c4d2e91f38` (`automation_runs.cancel_requested_at`) →
-`d5e0a7c31b92` (lease e fence dos jobs de indexação e `automation_runs.next_attempt_at`).
-**A revisão-cabeça é `d5e0a7c31b92`.** Todas aditivas; o standalone continua
+`d5e0a7c31b92` (leases e retentativas) → `c7e1a3f95d02` (registro de XLSX) →
+`d8a2c4e61b15` (campos extraídos v2) → `c9b3e5f72a84` (pacotes e opções de lote) →
+`f5a7c1d9e204` (documentos do assistente e remoção do índice antigo) →
+`e4b7a2c9d601` (automação v2). **A revisão-cabeça é `e4b7a2c9d601`.**
+Todas aditivas, exceto a remoção dos dados do índice antigo; o standalone continua
 funcionando com `create_all` e as mesmas tabelas.
 
 | Serviço | Ferramenta | Como aplicar |
 | --- | --- | --- |
 | Motor | `init_db()` na inicialização, em qualquer modo | cria as tabelas ausentes e aplica colunas e índices aditivos faltantes |
-| Motor, desktop empacotado | `runtime/db_migrate.py` (sem Alembic) | trava de arquivo, backup do SQLite antes de mudar o schema, `init_db()` e gravação manual de `d5e0a7c31b92` em `alembic_version` |
+| Motor, desktop empacotado | `runtime/db_migrate.py` (sem Alembic) | trava de arquivo, backup do SQLite antes de mudar o schema, `init_db()` e gravação manual da revisão-cabeça em `alembic_version` |
 | Motor | Alembic, versionado | `pip install -e ".[migrate]"` em `services/converter`, depois `alembic upgrade head` |
 | Gateway | Prisma `db push`, sem migrações versionadas | `npm run db:push` na raiz. No PostgreSQL, `apps/api/docker-entrypoint.sh` roda `prisma db push` a cada inicialização |
 
@@ -225,7 +228,12 @@ Detalhes:
   e08fecd3c89f  durable_jobs_and_page_checkpoints    ← 6d13f972f6c5
   f2a8c61b9e73  sources_and_automation               ← e08fecd3c89f
   b7c4d2e91f38  run_cancel_requested                 ← f2a8c61b9e73
-  d5e0a7c31b92  index_job_leases_and_run_retry       ← b7c4d2e91f38   (head)
+  d5e0a7c31b92  index_job_leases_and_run_retry       ← b7c4d2e91f38
+  c7e1a3f95d02  register_xlsx_exports                ← d5e0a7c31b92
+  d8a2c4e61b15  extracted_fields_v2                  ← c7e1a3f95d02
+  c9b3e5f72a84  bundles_and_batch_options             ← d8a2c4e61b15
+  f5a7c1d9e204  assistant_documents_drop_rag         ← c9b3e5f72a84
+  e4b7a2c9d601  automation_v2                        ← f5a7c1d9e204   (head)
   ```
 
   A migração inicial foi gerada contra um banco vazio a partir de `models/db.py`.

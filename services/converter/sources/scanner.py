@@ -77,10 +77,12 @@ def _walk_directory(base: Path, root_dir: Path, definition: SourceDefinitionSnap
     root_str = str(root_dir)
 
     def excluded(name: str) -> bool:
-        return any(fnmatch.fnmatch(name, pattern) for pattern in exclude)
+        folded = name.casefold()
+        return any(fnmatch.fnmatchcase(folded, pattern.casefold()) for pattern in exclude)
 
     def matches(name: str) -> bool:
-        return not include or any(fnmatch.fnmatch(name, pattern) for pattern in include)
+        folded = name.casefold()
+        return not include or any(fnmatch.fnmatchcase(folded, pattern.casefold()) for pattern in include)
 
     stack: list[Path] = [base]
     while stack:
@@ -113,6 +115,8 @@ def _walk_directory(base: Path, root_dir: Path, definition: SourceDefinitionSnap
                 # an entry point into another tree (and cannot create cycles).
                 if recursive and not reparse:
                     stack.append(Path(entry.path))
+                continue
+            if reparse:
                 continue
             if not matches(name):
                 continue

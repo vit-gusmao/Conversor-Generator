@@ -30,6 +30,7 @@ export interface DesktopBridge {
    */
   readonly deviceId?: string;
   pickSource(input: { kind: 'file' | 'directory' }): Promise<DesktopSelection | null>;
+  pickOutputFolder?(): Promise<{ root_id: string; display_path: string } | null>;
   pickModelResource(input: {
     kind: DesktopModelSelection['kind'];
   }): Promise<DesktopModelSelection | null>;
@@ -80,6 +81,10 @@ export async function pickSource(kind: 'file' | 'directory'): Promise<DesktopSel
   const bridge = desktopBridge();
   if (!bridge) return null;
   return bridge.pickSource({ kind });
+}
+
+export async function pickOutputFolder(): Promise<{ root_id: string; display_path: string } | null> {
+  return desktopBridge()?.pickOutputFolder?.() ?? null;
 }
 
 export async function pickModelResource(

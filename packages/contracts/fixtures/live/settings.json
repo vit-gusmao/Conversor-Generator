@@ -3,17 +3,17 @@
   "max_upload_bytes": 52428800,
   "max_pages": null,
   "runtime_mode": "standalone",
-  "ocr_enabled": false,
-  "ocr_engine": null,
+  "ocr_enabled": true,
+  "ocr_engine": "minicpm-ocr",
   "storage_backend": "local",
   "retention": {
     "pdf_days": 7,
     "xlsx_days": 30,
     "audit_days": 90
   },
-  "engine_version": "1.0.0",
+  "engine_version": "2.0.0",
   "capabilities": {
-    "ocr": false,
+    "ocr": true,
     "tables": true,
     "audit": true,
     "preview": true,

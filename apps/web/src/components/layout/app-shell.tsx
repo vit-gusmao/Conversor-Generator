@@ -1,19 +1,26 @@
 import { Suspense } from 'react';
-import { NavLink, Outlet } from 'react-router-dom';
-import { Bot, CalendarClock, FileSpreadsheet, FolderTree, History, Settings, ShieldCheck } from 'lucide-react';
+import { NavLink, Outlet, useLocation } from 'react-router-dom';
+import { Bot, CalendarClock, FileSpreadsheet, FolderTree, History, Package, Settings, ShieldCheck } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { ToastViewport } from '@/components/ui/toast';
+import { MobileNav } from '@/components/layout/mobile-nav';
+import { BundleProgressToast } from '@/components/bundles/bundle-progress-toast';
 
 const navItems = [
   { to: '/', label: 'Converter', icon: FileSpreadsheet, end: true },
-  { to: '/sources', label: 'Fontes', icon: FolderTree, end: false },
-  { to: '/schedules', label: 'Agendamentos', icon: CalendarClock, end: false },
+  { to: '/automations', label: 'Automações', icon: CalendarClock, end: false },
+  { to: '/batches', label: 'Lotes', icon: Package, end: false },
   { to: '/assistant', label: 'Assistente', icon: Bot, end: false },
   { to: '/history', label: 'Histórico', icon: History, end: false },
   { to: '/settings', label: 'Configurações', icon: Settings, end: false },
 ] as const;
 
 export function AppShell() {
+  const location = useLocation();
+  const current = (to: string, end: boolean) =>
+    end ? location.pathname === '/' || location.pathname.startsWith('/conversions/') || location.pathname.startsWith('/batches/')
+      : location.pathname === to || location.pathname.startsWith(`${to}/`);
+
   return (
     <div className="flex min-h-dvh flex-col">
       <a
@@ -41,7 +48,7 @@ export function AppShell() {
             </span>
           </NavLink>
 
-          <nav aria-label="Navegação principal" className="flex items-center gap-1">
+          <nav aria-label="Navegação principal" className="hidden items-center gap-1 lg:flex">
             {navItems.map((item) => {
               const Icon = item.icon;
               return (
@@ -52,7 +59,7 @@ export function AppShell() {
                   className={({ isActive }) =>
                     cn(
                       'inline-flex items-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-background sm:px-3 sm:text-sm',
-                      isActive ? 'bg-surface-2 text-foreground' : 'text-muted hover:bg-surface-2/60 hover:text-foreground',
+                      isActive || current(item.to, item.end) ? 'bg-surface-2 text-foreground' : 'text-muted hover:bg-surface-2/60 hover:text-foreground',
                     )
                   }
                 >
@@ -62,6 +69,7 @@ export function AppShell() {
               );
             })}
           </nav>
+          <MobileNav items={navItems} active={current} />
         </div>
       </header>
 
@@ -93,6 +101,7 @@ export function AppShell() {
       </footer>
 
       <ToastViewport />
+      <BundleProgressToast />
     </div>
   );
 }

@@ -11,6 +11,7 @@ from typing import Any
 import jwt
 from fastapi import Depends, Header, HTTPException, Request, Response
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from api.serialization import iso_utc
 from config import settings
@@ -112,7 +113,21 @@ def resolve_user(
             device_id=device_id,
         )
         session.add(user)
-        session.commit()
+        try:
+            session.commit()
+        except IntegrityError:
+            # Parallel first requests can both observe no user for this device.
+            # If the unique device_id insert loses that race, return only the
+            # row bound to the same device; never fall back to another owner.
+            session.rollback()
+            user = session.execute(
+                select(PublicUserRow)
+                .where(PublicUserRow.device_id == device_id)
+                .order_by(PublicUserRow.created_at)
+                .limit(1)
+            ).scalar_one_or_none()
+            if user is None:
+                raise
     return user_dict(user), generated
 
 

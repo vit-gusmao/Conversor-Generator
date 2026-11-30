@@ -18,6 +18,7 @@ from automation.models import (
     AutomationEventRow,
     AutomationRunRow,
     AutomationScheduleRow,
+    AutomationSettingsRow,
 )
 
 
@@ -29,6 +30,21 @@ class AutomationRepository:
     """Owner-scoped persistence for schedules, occurrences and events."""
 
     # -------------------------------------------------------------- schedules
+    def is_paused(self, session: Session) -> bool:
+        setting = session.get(AutomationSettingsRow, "paused")
+        return bool(setting and (setting.value_json or {}).get("paused"))
+
+    def set_paused(self, session: Session, paused: bool) -> AutomationSettingsRow:
+        setting = session.get(AutomationSettingsRow, "paused")
+        if setting is None:
+            setting = AutomationSettingsRow(key="paused", value_json={"paused": bool(paused)})
+            session.add(setting)
+        else:
+            setting.value_json = {"paused": bool(paused)}
+            setting.updated_at = utcnow()
+        session.flush()
+        return setting
+
     def create_schedule(
         self,
         session: Session,
@@ -43,6 +59,8 @@ class AutomationRepository:
         overlap_policy: str = "skip",
         options: dict[str, Any] | None = None,
         index_collection_id: str | None = None,
+        outputs: dict[str, Any] | None = None,
+        rule_version: int = 1,
     ) -> AutomationScheduleRow:
         schedule = AutomationScheduleRow(
             id=f"sch_{self._hex()}",
@@ -50,6 +68,8 @@ class AutomationRepository:
             name=name,
             source_id=source_id,
             rule_json=rule,
+            rule_version=rule_version,
+            outputs_json=outputs or {},
             timezone=timezone,
             next_run_at=next_run_at,
             anchor_at=datetime.fromisoformat(rule["anchor_at"].replace("Z", "+00:00"))
@@ -117,6 +137,8 @@ class AutomationRepository:
             "enabled",
             "anchor_at",
             "source_id",
+            "outputs_json",
+            "rule_version",
         }
         values: dict[str, Any] = {key: value for key, value in changes.items() if key in allowed}
         values["revision"] = expected_revision + 1
@@ -271,7 +293,6 @@ class AutomationRepository:
         lease_until: datetime | None = None,
         bump_fence: bool = False,
         import_id: str | None = None,
-        index_job_id: str | None = None,
         set_started: bool = False,
         set_finished: bool = False,
     ) -> AutomationRunRow | None:
@@ -294,8 +315,6 @@ class AutomationRepository:
             run.fence = expected_fence + 1
         if import_id is not None:
             run.import_id = import_id
-        if index_job_id is not None:
-            run.index_job_id = index_job_id
         if set_started and run.started_at is None:
             run.started_at = utcnow()
         if set_finished:

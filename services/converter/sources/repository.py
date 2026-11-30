@@ -41,6 +41,8 @@ class SourceRepository:
         granted_by: str,
         label: str | None = None,
         grant_channel: str = "local-admin",
+        access: str = "read",
+        scope: str = "directory",
     ) -> SourceRootRow:
         root = SourceRootRow(
             id=f"root_{self._hex()}",
@@ -50,6 +52,8 @@ class SourceRepository:
             label=label,
             granted_by=granted_by,
             grant_channel=grant_channel,
+            access=access,
+            scope=scope,
         )
         session.add(root)
         session.flush()
@@ -177,6 +181,7 @@ class SourceRepository:
         options: dict[str, Any],
         force: bool = False,
         collection_id: str | None = None,
+        outputs: dict[str, Any] | None = None,
         schedule_run_id: str | None = None,
     ) -> SourceImportRow:
         """Idempotent by ``(owner_id, idempotency_key)``; caller commits."""
@@ -199,6 +204,7 @@ class SourceRepository:
             options_json=options,
             force=force,
             collection_id=collection_id,
+            outputs_json=outputs or {},
             schedule_run_id=schedule_run_id,
         )
         session.add(row)
@@ -211,6 +217,14 @@ class SourceRepository:
                 SourceImportRow.owner_id == owner_id,
             )
         ).scalar_one_or_none()
+
+    def list_imports(self, session: Session, *, source_id: str, owner_id: str, limit: int = 20) -> list[SourceImportRow]:
+        return list(session.execute(
+            select(SourceImportRow)
+            .where(SourceImportRow.source_id == source_id, SourceImportRow.owner_id == owner_id)
+            .order_by(SourceImportRow.created_at.desc())
+            .limit(max(1, min(int(limit), 100)))
+        ).scalars())
 
     def add_import_item(
         self,

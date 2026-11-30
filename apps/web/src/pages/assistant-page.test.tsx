@@ -11,6 +11,9 @@ vi.mock('@/hooks/use-session', () => ({
 vi.mock('@/hooks/use-conversions', () => ({
   useConversions: vi.fn(() => ({ data: undefined })),
 }));
+vi.mock('@/hooks/use-assistant-status', () => ({ useAssistantStatus: () => ({ data: { enabled: true, available: true, loaded: true, model: 'qwen3.5:9b-q4_K_M' } }) }));
+vi.mock('@/hooks/use-chat-attachments', () => ({ useChatAttachments: () => ({ items: [], uploading: false, ready: true, pending: false, addFiles: vi.fn(), remove: vi.fn(), retry: vi.fn(), refresh: vi.fn() }) }));
+vi.mock('@/hooks/use-conversation-documents', () => ({ useConversationDocuments: () => ({ data: { items: [] }, replace: vi.fn(), saving: false }) }));
 
 vi.mock('@/services/knowledge', () => ({
   listCollections: vi.fn(),
@@ -144,5 +147,15 @@ describe('AssistantPage streaming', () => {
     act(() => streams[0]!.onEvent(delta('vazamento')));
     expect(screen.queryByText(/vazamento/)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^parar$/i })).not.toBeInTheDocument();
+  });
+
+  it('marks the streaming assistant bubble as cancelled when stopped', async () => {
+    vi.mocked(createConversation).mockResolvedValue(summary('conv-a', 'Nova conversa'));
+    renderPage();
+    await sendMessage('pergunta A');
+    await waitFor(() => expect(streams).toHaveLength(1));
+    fireEvent.click(screen.getByRole('button', { name: /^parar$/i }));
+    expect(streams[0]!.signal?.aborted).toBe(true);
+    expect(screen.getByText('Cancelado')).toBeInTheDocument();
   });
 });

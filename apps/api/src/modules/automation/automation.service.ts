@@ -20,8 +20,25 @@ export class AutomationService {
     return this.proxy.json('/internal/v1/source-roots', { ownerId });
   }
 
+  listRootTree(ownerId: string, rootId: string, path = ''): Promise<unknown> {
+    const query = path ? `?path=${encodeURIComponent(path)}` : '';
+    return this.proxy.json(`/internal/v1/source-roots/${encodeURIComponent(rootId)}/tree${query}`, { ownerId });
+  }
+
   listSources(ownerId: string): Promise<unknown> {
     return this.proxy.json('/internal/v1/sources', { ownerId });
+  }
+
+  sourceImports(ownerId: string, sourceId: string, limit = 20): Promise<unknown> {
+    return this.proxy.json(`/internal/v1/sources/${encodeURIComponent(sourceId)}/imports?limit=${Math.min(100, Math.max(1, limit))}`, { ownerId });
+  }
+
+  getAutomationSettings(ownerId: string): Promise<unknown> {
+    return this.proxy.json('/internal/v1/automation/settings', { ownerId });
+  }
+
+  updateAutomationSettings(owner: AuthenticatedUser, body: unknown): Promise<unknown> {
+    return this.proxy.json('/internal/v1/automation/settings', { method: 'PUT', body: stripOwner(body), ownerId: owner.id });
   }
 
   async createSource(owner: AuthenticatedUser, body: unknown): Promise<unknown> {

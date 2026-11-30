@@ -38,6 +38,8 @@ class AutomationScheduleRow(Base):
     archived = Column(Boolean, nullable=False, default=False)
     revision = Column(Integer, nullable=False, default=1)
     rule_json = Column(JSON, nullable=False)
+    rule_version = Column(Integer, nullable=False, default=1)
+    outputs_json = Column(JSON, nullable=False, default=dict)
     timezone = Column(String(100), nullable=False, default="UTC")
     next_run_at = Column(DateTime(timezone=True), nullable=True)
     anchor_at = Column(DateTime(timezone=True), nullable=True)
@@ -70,7 +72,7 @@ class AutomationRunRow(Base):
     state = Column(String(32), nullable=False, default="queued", index=True)
     phase = Column(String(32), nullable=True)
     import_id = Column(String(64), nullable=True, index=True)
-    index_job_id = Column(String(64), nullable=True)
+    output_report_json = Column(JSON, nullable=False, default=dict)
     attempt = Column(Integer, nullable=False, default=0)
     lease_owner = Column(String(128), nullable=True)
     lease_until = Column(DateTime(timezone=True), nullable=True)
@@ -116,4 +118,11 @@ class AutomationEventRow(Base):
     )
 
 
-__all__ = ["AutomationScheduleRow", "AutomationRunRow", "AutomationEventRow"]
+class AutomationSettingsRow(Base):
+    __tablename__ = "automation_settings"
+    key = Column(String(64), primary_key=True)
+    value_json = Column(JSON, nullable=False, default=dict)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
+
+
+__all__ = ["AutomationScheduleRow", "AutomationRunRow", "AutomationEventRow", "AutomationSettingsRow"]

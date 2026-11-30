@@ -13,6 +13,10 @@ viram colunas, registros viram linhas, tabelas viram abas e o restante vira
 arquivos TXT/CSV. Para cada valor, a auditoria guarda de onde ele veio e para
 onde foi.
 
+> **Escopo desta entrega:** interface Web e backend local standalone. O código
+> Electron permanece no repositório, mas não faz parte da validação nem do pacote
+> desta entrega.
+
 > **Projeto 100% local.** Tudo roda na sua máquina:
 >
 > - Não há hospedagem em nuvem, túnel, conta de usuário nem telemetria.
@@ -34,13 +38,13 @@ manual ou **agendada** (diária ou por intervalo), histórico e retomada após
 quedas.
 
 - Telas novas: **Fontes** (`/sources`) e **Agendamentos** (`/schedules`).
-- Aplicativo Windows (`conversor-generator.exe`) que supervisa o backend e
-  configura o OCR MiniCPM e o assistente qwen3.5:9b locais — ver [docs/DESKTOP.md](docs/DESKTOP.md).
+- A interface Web é servida pelo FastAPI no modo local ou pelo Nginx no modo
+  Compose; este repositório não configura hospedagem pública.
 - Comportamento detalhado, políticas de atraso/sobreposição, limites de formatos
   e flags: [docs/SOURCES_AND_AUTOMATION.md](docs/SOURCES_AND_AUTOMATION.md).
 
 O navegador nunca ganha acesso ao disco ao digitar um caminho: raízes são
-concedidas explicitamente pelo operador local (ou pelo desktop), e o backend
+concedidas explicitamente pelo operador local, e o backend
 continua validando dono, raiz e caminho real em cada leitura.
 
 ## Sumário
@@ -77,8 +81,12 @@ continua validando dono, raiz e caminho real em cada leitura.
 - **Servidor MCP próprio** (`apps/mcp`): um cliente LLM envia vários documentos,
   acompanha o lote e baixa os artefatos sem usar a interface web. Veja
   [apps/mcp/README.md](apps/mcp/README.md).
-- **Saídas:** XLSX, TXT e CSV, geradas a partir de um mesmo modelo intermediário
-  (o OCR roda uma vez por execução).
+- **Saídas:** XLSX, TXT e CSV, além de exports XLSX/CSV de campos, geradas a
+  partir dos resultados já extraídos (o OCR roda uma vez por execução).
+- **Baixar vários resultados:** ZIP com formatos escolhidos ou um XLSX/CSV
+  consolidado de campos para lotes e conversões selecionadas. A geração é
+  assíncrona, o browser permite baixar manualmente após ficar pronto e os bytes
+  expiram em 24 horas.
 - **Extração de campos:** pares `Rótulo: valor` viram colunas, sem dicionário
   fixo de rótulos. Valores em várias linhas permanecem em uma única célula.
 - **Tabelas:** detecção por bordas (lattice), por alinhamento (stream), híbrida
@@ -106,12 +114,13 @@ continua validando dono, raiz e caminho real em cada leitura.
   duplo (pdfplumber + PyMuPDF), render PyMuPDF, layout PP-DocLayoutV3 e leitura
   visual por região com o MiniCPM-OCR (Ollama). Sem o modelo ou o serviço, o
   run falha com código explícito — nunca degrada em silêncio.
-  Reconhecedores determinísticos (Tesseract/RapidOCR) permanecem como fallback
-  fora do caminho híbrido. Sem motor de OCR, páginas
-  digitalizadas falham de forma explícita; nenhum texto é inventado.
-- **Assistente local (opcional):** RAG sobre conversões do próprio usuário, com
-  respostas que citam fontes, usando Qwen3.5-4B via Ollama. Vem desativado por
-  padrão (`ASSISTANT_ENABLED=false`). Conversões funcionam sem ele.
+  O caminho de conversão PDF não faz fallback para Tesseract/RapidOCR. Sem OCR
+  ou layout, a conversão falha com código explícito.
+- **Assistente local (opcional):** usa Qwen3.5 9B via Ollama para responder com
+  citações por documento e página. Text plans cabem diretamente no contexto;
+  documentos maiores são lidos em janelas com verificação literal dos trechos.
+  O coordenador alterna o Qwen com o OCR local. Conversões funcionam sem o
+  assistente.
 - **Sessão local, sem conta:** cada navegador tem uma identidade própria e vê
   apenas as próprias conversões. Não há cadastro, login nem senha.
 
@@ -312,8 +321,8 @@ a aplicação (usuários, conversões, eventos) e o motor Python escreve a evid�
 | npm | acompanha o Node | os projetos Node usam `package-lock.json` |
 | Python | 3.11 ou superior (3.12 recomendado) | `requires-python >=3.11`; 3.12 é a versão usada no CI e na imagem Docker do motor |
 | Git | qualquer versão recente | para clonar o repositório |
-| Tesseract OCR | opcional | fora do Docker, deve estar no `PATH`; no Windows o motor também procura `C:\Program Files\Tesseract-OCR\tesseract.exe` |
-| Ollama | opcional | necessário apenas para o GLM-OCR (`glm-ocr:latest`) e para o assistente (`qwen3.5:4b`) |
+| Ollama | necessário para PDF | com `openbmb/minicpm-ocr1.0:f16` instalado; também pode servir o modelo do assistente |
+| PP-DocLayoutV3 | necessário para PDF | modelo local instalado e validado pelo CLI `pdf2x models install-layout` |
 | Docker | opcional | para o `infra/docker-compose.yml` e para as imagens da API, do motor e da interface |
 
 ---
@@ -341,14 +350,16 @@ Um único processo FastAPI serve a API pública em `/api/v1` e a interface
 compilada. Requer Python 3.11 ou superior (3.12 recomendado) e Node 22.
 
 ```bash
-# (a) motor Python (acrescente ,ocr ao extra para RapidOCR/Tesseract em Python; ,migrate para Alembic)
+# (a) motor Python (acrescente ,migrate para Alembic)
 cd services/converter
 python -m venv .venv
 .venv\Scripts\pip install -e ".[test]"        # Linux/macOS: .venv/bin/pip install -e ".[test]"
 
 # (b) interface (gera apps/web/dist, servido pelo FastAPI)
+npm --prefix ../../packages/contracts ci
+npm --prefix ../../packages/contracts run build
 cd ../../apps/web
-npm install
+npm ci
 npm run build
 
 # (c) subir o servidor
@@ -366,30 +377,41 @@ Abra <http://127.0.0.1:8000>. Endereços úteis:
 
 **No Windows**, o arquivo `starter-local-server.cmd` automatiza esses passos em
 um clone novo: localiza Python 3.11+ (prefere 3.12; instala o 3.12 com `winget` se
-não houver), cria o venv em `services\converter\.venv`, instala as dependências
-(extras `ocr` e `migrate`) e só reinstala quando `pyproject.toml` muda; compila a
-interface se `apps\web\dist` não existir (exige Node.js 20.19+ ou 22+; instala o
+não houver), cria o venv em `services\converter\.venv` quando ele não existe,
+instala as dependências (extras `ocr` e `migrate`) e só reinstala quando
+`pyproject.toml` muda; compila a interface se `apps\web\dist` não existir
+(exige Node.js 20.19+ ou 22+; instala o
 Node.js LTS com `winget` se necessário); sobe o servidor em `127.0.0.1:8000`,
 aguarda a resposta de `/health` (até 90 s) e abre o navegador. Dê um duplo clique
 nele, ou rode `starter-local-server.cmd --no-browser` para não abrir o navegador.
 `--rebuild-web` recompila a interface. A porta pode ser trocada pela variável de
 ambiente `CONVERTER_PORT`, e a pasta do venv pela `CG_VENV_DIR`. O starter define
 `AUTOMATION_EXECUTOR_ENABLED=true` quando a variável não está definida, para que os
-agendamentos funcionem. Para parar o servidor, feche a janela
+agendamentos funcionem. Um venv compartilhado existente nunca é removido pelo
+starter: se estiver inválido ou desatualizado, o inicializador tenta um venv
+isolado em `services\converter\.venv-launcher-<hash-do-pyproject>`. Se esse
+ambiente já existir mas não passar na validação, a inicialização falha sem alterá-lo;
+aponte `CG_VENV_DIR` para uma pasta nova e vazia. Para parar o servidor, feche a janela
 "Conversor Generator - servidor" ou use `Ctrl+C` nela. O RapidOCR não é instalado
 em Python 3.15 (o extra tem marcador `python_version < '3.15'`).
 
-Com o Ollama ativo e o modelo `glm-ocr:latest` instalado, o GLM-OCR é o motor
-preferencial. Caso contrário, o motor usa RapidOCR ou Tesseract, se instalados,
-ou falha de forma explícita nas páginas digitalizadas. A ausência do Ollama nunca
-impede a inicialização; o `starter-local-server.cmd` apenas informa o estado do GLM-OCR.
+Toda conversão PDF exige o MiniCPM-OCR no Ollama e o modelo PP-DocLayoutV3.
+O starter informa se o MiniCPM está instalado, mas cada conversão também faz um
+preflight e falha com código explícito se Ollama, modelo ou layout estiverem
+indisponíveis. O OCR passa por todas as páginas, inclusive páginas com texto
+nativo. O uso de GPU do MiniCPM é decidido pelo Ollama; confirme com `ollama ps`.
+Em Python 3.15, instale o backend alternativo de layout com
+`pip install -e "services/converter[layout-dev]"`; esse backend usa
+Transformers, PyTorch e torchvision e pode executar em CPU.
 
 ```bash
-ollama pull glm-ocr:latest    # opcional, recomendado para páginas digitalizadas
+ollama pull openbmb/minicpm-ocr1.0:f16
 ollama list
+# após preparar os arquivos do PP-DocLayoutV3:
+pdf2x models install-layout --from-dir <pasta-do-modelo>
 ```
 
-Detalhes do motor em [docs/CONVERSION.md](docs/CONVERSION.md#motor-glm-ocr).
+Detalhes do motor em [docs/CONVERSION.md](docs/CONVERSION.md#fase-04--ocr-híbrido-obrigatório).
 
 ### 3. Modo `full` (gateway NestJS + motor Python)
 
@@ -499,9 +521,10 @@ completa está em [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 | `UPLOAD_MAX_BYTES` | `52428800` (50 MiB) | limite de tamanho por arquivo enviado |
 | `UPLOAD_PART_BYTES` | `8388608` (8 MiB) | tamanho de cada parte no envio por partes |
 | `UPLOAD_MAX_PAGES` | (obsoleta) | no motor, nunca recusa nem trunca; no NestJS, define um teto que gera `TOO_MANY_PAGES` |
-| `CONVERTER_OCR_ENABLED` | `true` | liga ou desliga o OCR |
-| `GLMOCR_ENABLED`, `GLMOCR_HOST`, `GLMOCR_PORT`, `GLMOCR_MODEL` | `true`, `127.0.0.1`, `11434`, `glm-ocr:latest` | GLM-OCR via Ollama |
-| `ASSISTANT_ENABLED` | `false` | assistente local (RAG com Ollama e Qwen3.5-4B) |
+| `CONVERTER_OCR_ENABLED` | `true` | padrão de OCR por conversão; PDFs falham se o OCR for desligado |
+| `OCR_VLM_MODEL`, `OCR_VLM_HOST`, `OCR_VLM_PORT` | `openbmb/minicpm-ocr1.0:f16`, `127.0.0.1`, `11434` | MiniCPM-OCR obrigatório via Ollama |
+| `LAYOUT_MODEL_DIR`, `LAYOUT_BACKEND` | `{data_dir}/models/layout/pp-doclayoutv3`, `auto` | modelo de layout obrigatório e backend ONNX/Transformers |
+| `ASSISTANT_ENABLED` | `true` | assistente local com Ollama e Qwen3.5 9B |
 | `RETENTION_PDF_DAYS`, `RETENTION_XLSX_DAYS`, `RETENTION_AUDIT_DAYS` | `7` / `30` / `90` | prazos informativos exibidos em `/settings`; **não são aplicados** |
 | `VITE_API_BASE` | `/api/v1` | base da API compilada na interface (**em tempo de build**) |
 | `VITE_API_PROXY_TARGET` | `http://localhost:8000` (standalone) / `http://localhost:3000` (full) | alvo do proxy do Vite; sobrescreve o padrão do modo |
@@ -539,8 +562,8 @@ npm --prefix apps/web run typecheck
 
 - Os PDFs de teste são **gerados** por
   `services/converter/tests/fixtures/generate_pdfs.py`.
-- Testes que dependem de Ollama ou do GLM-OCR são pulados automaticamente quando
-  o serviço ou o modelo não existem.
+- Os testes unitários de MiniCPM usam transporte fake. A homologação de OCR e
+  layout reais exige Ollama e o modelo local; testes fake não a substituem.
 - Stress contra o gabarito: `services/converter/scripts/stress_gabarito.py`
   pontua a conversão de cada PDF contra o `GABARITO.jsonl`. O corpus
   (`stress/pdfs`) é **local** e não faz parte do repositório (está no

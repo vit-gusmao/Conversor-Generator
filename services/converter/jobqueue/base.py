@@ -16,6 +16,13 @@ class JobQueue(abc.ABC):
     @abc.abstractmethod
     def submit(self, run_id: str, payload: dict) -> None: ...
 
+    def submit_bundle(self, bundle_id: str, anchor_run_id: str) -> None:
+        """Queue a bundle under a persisted conversion run, when supported."""
+        raise RuntimeError(f"{self.name} queue does not support durable bundle jobs")
+
+    def cancel_bundle(self, bundle_id: str) -> bool:
+        return False
+
     @abc.abstractmethod
     def cancel(self, run_id: str) -> bool: ...
 

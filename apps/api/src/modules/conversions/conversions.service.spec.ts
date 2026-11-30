@@ -389,10 +389,11 @@ describe('ConversionsService', () => {
     await service.create(user, makeFile(2, 'folha-janeiro.pdf'));
     await service.create(user, makeFile(3, 'folha-fevereiro.pdf'));
     prisma.conversions[0]['status'] = 'completed';
+    prisma.conversions[1]!['origin'] = 'chat_attachment';
 
     const all = await service.list(user, query());
-    expect(all.total).toBe(2);
-    expect(all.items).toHaveLength(2);
+    expect(all.total).toBe(1);
+    expect(all.items).toHaveLength(1);
     expect(all.page).toBe(1);
     expect(all.page_size).toBe(20);
 
@@ -400,7 +401,13 @@ describe('ConversionsService', () => {
     expect(completed.total).toBe(1);
 
     const search = await service.list(user, query({ q: 'fevereiro' }));
-    expect(search.total).toBe(1);
-    expect(search.items[0].filename).toBe('folha-fevereiro.pdf');
+    expect(search.total).toBe(0);
+
+    const chat = await service.list(user, query({ origin: 'chat_attachment' }));
+    expect(chat.total).toBe(1);
+    expect(chat.items[0].filename).toBe('folha-fevereiro.pdf');
+
+    const unfiltered = await service.list(user, query({ origin: 'all' }));
+    expect(unfiltered.total).toBe(2);
   });
 });

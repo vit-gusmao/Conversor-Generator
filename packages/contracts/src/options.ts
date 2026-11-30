@@ -161,7 +161,7 @@ export function defaultConversionOptions(
   }
   return {
     schema_version: 2,
-    target_formats: kind === 'image' ? ['txt'] : ['xlsx', 'txt', 'csv'],
+    target_formats: kind === 'image' ? ['txt'] : ['xlsx', 'txt', 'csv', 'fields_xlsx', 'fields_csv'],
     ocr: { ...DEFAULT_OCR, languages: [...DEFAULT_OCR.languages] },
     text: { ...DEFAULT_TEXT },
     csv: { ...DEFAULT_CSV },
@@ -177,7 +177,7 @@ const DEFAULT_SPREADSHEET: SpreadsheetOptionsV3 = {
   reader_version: SPREADSHEET_READER_VERSION,
 };
 
-export function defaultSpreadsheetOptions(targetFormats: OutputFormat[] = ['xlsx', 'txt', 'csv']): ConversionOptionsV3 {
+export function defaultSpreadsheetOptions(targetFormats: OutputFormat[] = ['xlsx', 'txt', 'csv', 'fields_xlsx', 'fields_csv']): ConversionOptionsV3 {
   return {
     schema_version: 3,
     target_formats: [...targetFormats],

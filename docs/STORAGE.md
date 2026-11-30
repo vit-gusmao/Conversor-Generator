@@ -115,6 +115,7 @@ Chaves gravadas pelo converter:
 | `runs/<run_id>/text_plan.json.gz` | idem | plano de texto |
 | `runs/<run_id>/audit.json.gz` | idem | manifesto de auditoria |
 | `runs/<run_id>/exports/<export_id>.<ext>` | `store_export` no mesmo repositório | exportações sob demanda |
+| `bundles/<bundle_id>/<tentativa>.<ext>` | [bundles/service.py](../services/converter/bundles/service.py) | ZIPs ou arquivo XLSX/CSV consolidado; bytes de pacote expiram após 24 horas |
 | `runs/<run_id>/pages/<stage>/<NNNNNN>.json.gz` | [repositories/checkpoint_repository.py](../services/converter/repositories/checkpoint_repository.py) | checkpoint por página, reaproveitado em reexecução |
 
 O documento é **deduplicado por dono**: `storage.exists(key)` impede uma segunda cópia do mesmo hash para o mesmo `owner_id`. O hash sozinho não identifica o arquivo entre donos diferentes (veja a seção 9).
@@ -323,7 +324,9 @@ O esquema está em [services/converter/models/db.py](../services/converter/model
 | Público (fronteira com a API) | `public_users`, `public_documents`, `public_conversions`, `public_events`, `public_batches`, `public_batch_items`, `public_batch_events`, `public_upload_sessions`, `public_upload_parts`, `idempotency_keys` |
 | Motor e proveniência | `runs`, `page_results`, `regions`, `text_elements`, `extraction_candidates`, `decisions`, `extracted_fields`, `extracted_tables`, `output_sheets`, `output_cells`, `cell_evidence`, `audit_events`, `audit_issues`, `validation_results`, `coverage_rows`, `engine_usage`, `stage_timings`, `artifacts`, `export_artifacts` |
 | Jobs e checkpoints | `engine_jobs`, `page_checkpoints`, `run_checkpoints` |
-| Conhecimento e assistente | `knowledge_collections`, `knowledge_chunks`, `knowledge_index_jobs`, `conversations`, `chat_messages` |
+| Conjuntos de documentos e assistente | `knowledge_collections`, `collection_documents`, `conversations`, `conversation_documents`, `chat_attachments`, `chat_messages`, `assistant_map_cache`, `assistant_request_claims` |
+
+`assistant_request_claims` serializa `owner_id + conversation_id + request_id` no banco entre processos. O claim tem lease renovado durante a geração e um contador monotônico de tentativas que impede um worker antigo de persistir depois de um takeover. Falhas/cancelamentos podem ser retomados, e uma resposta concluída é reproduzida sem nova geração. A migração `b9d3e7f1a6c2` conserva a mensagem de usuário mais antiga quando encontra duplicatas legadas, cria o claim com o hash dessa mensagem e marca como concluído somente quando já existe uma resposta completa.
 
 Criação: `init_db()` roda `create_all` e, em seguida, aplica colunas aditivas que faltarem (hoje `public_conversions.options_json`). Não há Alembic obrigatório. Alembic existe para bancos persistentes já existentes, com o extra `migrate` (veja [OPERATIONS.md](OPERATIONS.md)).
 

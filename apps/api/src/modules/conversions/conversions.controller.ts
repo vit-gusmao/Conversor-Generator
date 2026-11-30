@@ -20,6 +20,7 @@ import type { Response } from 'express';
 import type {
   Conversion,
   ConversionListItem,
+  ConversionIdsResponse,
   Paginated,
   Preview,
   ResultOverview,
@@ -86,8 +87,9 @@ export class ConversionsController {
   list(
     @CurrentUser() user: AuthenticatedUser | undefined,
     @Query() query: ListConversionsQueryDto,
-  ): Promise<Paginated<ConversionListItem>> {
+  ): Promise<Paginated<ConversionListItem> | ConversionIdsResponse> {
     if (!user) throw ApiError.unauthenticated();
+    if (query.ids_only) return this.conversions.listIds(user, query);
     return this.conversions.list(user, query);
   }
 

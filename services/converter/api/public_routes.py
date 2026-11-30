@@ -134,11 +134,17 @@ def create_conversion(
 def list_conversions(
     status: str | None = Query(default=None),
     q: str | None = Query(default=None),
+    ids_only: bool = Query(default=False),
+    origin: str | None = Query(default=None, pattern="^(all|upload|source_import|chat_attachment)$"),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     user: dict[str, Any] = Depends(current_user),
 ):
-    return service.list(owner_id=user["id"], status=status, q=q, page=page, page_size=page_size)
+    if ids_only:
+        return service.list_ids(owner_id=user["id"], status=status, q=q, origin=origin)
+    return service.list(
+        owner_id=user["id"], status=status, q=q, origin=origin, page=page, page_size=page_size
+    )
 
 
 @router.get("/conversions/{conversion_id}")
@@ -272,6 +278,24 @@ def models_activity(user: dict[str, Any] = Depends(current_user)) -> dict[str, A
     from llm.coordinator import get_coordinator
 
     return get_coordinator().state()
+
+
+@router.get("/conversions/{conversion_id}/fields")
+def conversion_fields_preview(
+    conversion_id: str,
+    layout: str = Query(default="wide"),
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=100, ge=1, le=500),
+    user: dict[str, Any] = Depends(current_user),
+):
+    """Prévia da planilha de campos (P2-T7)."""
+    return service.fields_preview(
+        owner_id=user["id"],
+        conversion_id=conversion_id,
+        layout=layout,
+        offset=offset,
+        limit=limit,
+    )
 
 
 @router.get("/conversions/{conversion_id}/exports")

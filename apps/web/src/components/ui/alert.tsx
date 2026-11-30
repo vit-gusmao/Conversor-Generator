@@ -6,19 +6,19 @@ type AlertVariant = 'info' | 'success' | 'warning' | 'error';
 
 const styles: Record<AlertVariant, { box: string; icon: React.ReactNode }> = {
   info: {
-    box: 'border-info/30 bg-info-soft/60 text-[#cfe3ff]',
+    box: 'border-info/30 bg-info-soft/60 text-info',
     icon: <Info className="size-4 text-info" aria-hidden="true" />,
   },
   success: {
-    box: 'border-success/30 bg-success-soft/60 text-[#c8f7e7]',
+    box: 'border-success/30 bg-success-soft/60 text-success',
     icon: <CheckCircle2 className="size-4 text-success" aria-hidden="true" />,
   },
   warning: {
-    box: 'border-warning/30 bg-warning-soft/60 text-[#ffedb8]',
+    box: 'border-warning/30 bg-warning-soft/60 text-warning',
     icon: <AlertTriangle className="size-4 text-warning" aria-hidden="true" />,
   },
   error: {
-    box: 'border-danger/30 bg-danger-soft/60 text-[#ffd0d0]',
+    box: 'border-danger/30 bg-danger-soft/60 text-danger',
     icon: <XCircle className="size-4 text-danger" aria-hidden="true" />,
   },
 };

@@ -7,8 +7,9 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-REQUIRED_FILES = ("model.safetensors", "config.json", "preprocessor_config.json")
-_MANIFEST_ALTERNATIVE_MODEL = "model.onnx"
+MODEL_FILES = ("model.onnx", "model.safetensors", "pytorch_model.bin")
+REQUIRED_METADATA_FILES = ("config.json", "preprocessor_config.json")
+MANIFEST_NAME = "MANIFEST.json"
 
 
 class LayoutModelMissing(RuntimeError):
@@ -32,34 +33,61 @@ def _sha256(path: Path) -> str:
 
 
 def verify(model_dir: Path) -> LayoutModelStatus:
-    """Check the installed layout model (D7): required files + sha256."""
+    """Check required model artifacts and every manifest hash (D7)."""
     model_dir = Path(model_dir)
     if not model_dir.exists():
         return LayoutModelStatus(False, None, ["dir"], f"diretório ausente: {model_dir}")
-    files: dict[str, str] = {}
-    manifest_path = model_dir / "MANIFEST.json"
-    if manifest_path.exists():
-        try:
-            files = (json.loads(manifest_path.read_text(encoding="utf-8")) or {}).get("files") or {}
-        except Exception:  # noqa: BLE001 - corrupt manifest is a missing model
-            files = {}
+    manifest_path = model_dir / MANIFEST_NAME
+    if not manifest_path.is_file():
+        return LayoutModelStatus(False, model_dir, [MANIFEST_NAME], "manifest ausente")
+    try:
+        files = (json.loads(manifest_path.read_text(encoding="utf-8")) or {}).get("files")
+    except (OSError, ValueError, AttributeError):
+        files = None
+    if not isinstance(files, dict) or not files:
+        return LayoutModelStatus(False, model_dir, [MANIFEST_NAME], "manifest inválido ou sem hashes")
 
-    names = list(REQUIRED_FILES)
-    if (model_dir / _MANIFEST_ALTERNATIVE_MODEL).exists() and not (model_dir / "model.safetensors").exists():
-        names = [_MANIFEST_ALTERNATIVE_MODEL, "config.json", "preprocessor_config.json"]
-
-    missing: list[str] = []
-    for name in names:
-        if not (model_dir / name).exists():
-            missing.append(name)
+    model_names = [name for name in MODEL_FILES if (model_dir / name).is_file()]
+    names = [*REQUIRED_METADATA_FILES, *model_names]
+    missing = [name for name in names if not (model_dir / name).is_file()]
+    if not model_names:
+        missing.append("model.onnx|model.safetensors|pytorch_model.bin")
+    present_files = {
+        path.name for path in model_dir.iterdir() if path.is_file() and path.name != MANIFEST_NAME
+    }
+    missing_hashes = sorted(present_files - set(files))
+    missing.extend(f"MANIFEST.json:files.{name}" for name in missing_hashes)
     if missing:
-        return LayoutModelStatus(False, model_dir, missing, "arquivos ausentes")
-    for name in names:
-        expected = files.get(name)
-        if expected:
-            actual = _sha256(model_dir / name)
-            if actual != expected:
-                return LayoutModelStatus(
-                    False, model_dir, [], f"sha256 divergente para {name}"
-                )
+        return LayoutModelStatus(False, model_dir, missing, "arquivos ou hashes ausentes")
+    for name, expected in files.items():
+        if not isinstance(name, str) or Path(name).name != name or not isinstance(expected, str):
+            return LayoutModelStatus(False, model_dir, [MANIFEST_NAME], "entrada inválida no manifest")
+        path = model_dir / name
+        if not path.is_file():
+            return LayoutModelStatus(False, model_dir, [name], "manifest aponta para arquivo ausente")
+        if _sha256(path) != expected.lower():
+            return LayoutModelStatus(False, model_dir, [], f"sha256 divergente para {name}")
     return LayoutModelStatus(True, model_dir, [])
+
+
+def manifest_data(model_dir: Path) -> dict[str, dict[str, str]]:
+    """Return deterministic hashes for every regular artifact beside the manifest."""
+    model_dir = Path(model_dir)
+    return {
+        "files": {
+            path.name: _sha256(path)
+            for path in sorted(model_dir.iterdir(), key=lambda item: item.name.casefold())
+            if path.is_file() and path.name != MANIFEST_NAME
+        }
+    }
+
+
+def write_manifest(model_dir: Path) -> Path:
+    """Write the complete SHA-256 manifest after model artifacts are finalized."""
+    model_dir = Path(model_dir)
+    manifest_path = model_dir / MANIFEST_NAME
+    manifest_path.write_text(
+        json.dumps(manifest_data(model_dir), indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    return manifest_path

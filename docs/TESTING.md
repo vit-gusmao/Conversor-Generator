@@ -7,13 +7,12 @@
 - Node.js 22 para `apps/mcp` (`engines` do pacote) e Node.js 20 ou superior para
   os demais pacotes (`engines` do `package.json` da raiz). O `.nvmrc` da raiz fixa a
   versão usada pela CI.
-- **Tesseract com o idioma `por`** (pacotes `tesseract-ocr` e `tesseract-ocr-por`
-  no Debian/Ubuntu). A CI instala os dois antes de rodar o pytest. Localmente, instale-os
-  para reproduzir o ambiente da CI. No Windows, se o executável não estiver no
-  `PATH`, aponte-o com `TESSERACT_CMD`.
+- Ollama acessível e `openbmb/minicpm-ocr1.0:f16` são necessários para executar
+  OCR híbrido real. Os testes unitários usam respostas determinísticas e não
+  precisam de Ollama. O Tesseract não é o mecanismo OCR do conversor.
 - Dependências Python de teste: `pip install -e ".[test]"` em `services/converter`.
-- Ollama com o modelo `openbmb/minicpm-ocr1.0:f16` é **opcional**. Sem ele, os testes de MiniCPM-OCR (híbrido por região)
-  reais são pulados (veja [Testando o MiniCPM-OCR (híbrido por região)](#testando-o-minicpm-ocr-híbrido-por-região)).
+- Ollama com o modelo `openbmb/minicpm-ocr1.0:f16` é necessário apenas nos
+  testes opt-in que exercitam o serviço real (veja abaixo).
 
 ## Corpus de referência
 
@@ -36,9 +35,9 @@ geometria exatos conhecidos, sem binários opacos no repositório.
 | `free_text` | parágrafos | aba `Texto`, sem cabeçalhos inventados |
 | `mixed_report` | formulário + tabela + texto | 3 abas |
 | `rotated_page` | `/Rotate 90` | texto lido na orientação correta |
-| `scanned_page` | sem camada textual | falha explícita (sem OCR instalado) |
-| `hybrid_page` | texto + imagem | issue `IMAGE_REGION_NOT_RECOGNIZED` |
-| `mixed_native_scan` | página nativa + página só imagem | `partial`, issues, nada inventado |
+| `scanned_page` | sem camada textual | OCR híbrido obrigatório; resultado depende do modelo |
+| `hybrid_page` | texto + imagem | OCR visual da região e texto nativo preservado |
+| `mixed_native_scan` | página nativa + página só imagem | texto nativo preservado e região processada por OCR |
 | `native_plus_blank` | página nativa + página em branco | `validated` (branco não degrada) |
 | `encrypted_pdf` | senha | `ENCRYPTED_PDF` |
 | `not_a_pdf` | assinatura inválida | `INVALID_FILE` |
@@ -66,7 +65,7 @@ com cinco jobs:
 | --- | --- |
 | `web` | build dos contratos, build da interface e `npm --prefix apps/web test` |
 | `api` | build dos contratos, `db:generate`, typecheck e `npm --prefix apps/api test` |
-| `converter` | instala Tesseract e `pip install -e ".[test]"`, depois `pytest tests -q` |
+| `converter` | `pip install -e ".[test]"`, depois `pytest tests -q` |
 | `desktop` | `npm --prefix apps/desktop ci`, `npm test` e build (tsc), em Linux |
 | `mcp` | `npm --prefix apps/mcp ci` e `npm run test:mcp` |
 
@@ -91,7 +90,7 @@ publica o artefato `conversor-generator-windows-x64`.
 | `test_pipeline.py` | conversão ponta a ponta por fixture |
 | `test_excel.py` | writer + auditor (imagem, fórmula, divergência) |
 | `test_api.py` | contrato HTTP, SSE, auth, idempotência, auditoria |
-| `test_ocr_minicpm.py` | MiniCPM-OCR (híbrido por região): cliente `/api/chat`, parsers HTML/Markdown, retry e probe |
+| `test_ocr_minicpm.py` | MiniCPM-OCR: cliente Ollama `/api/show` e `/api/chat`, parsers, retry e probe |
 | `test_audit_fixes.py` | regressões da auditoria: fórmula, cobertura, campos, tabelas, moeda, conciliação, caracteres ilegais, locale |
 | `test_consolidated_sheet.py` | aba consolidada `Todos os dados`: união de colunas, proveniência `Aba`/`Página`, ausência de aba duplicada em documento com uma tabela, arquivo único com todas as abas |
 | `test_stress_rules.py` | regras reveladas pelo stress: camada de texto invisível, separador decimal por valor, números acima de 15 dígitos como texto, prosa que não é tabela, linha deslocada, tabela sem geometria, precisão do Excel |
@@ -123,7 +122,8 @@ exportação TXT/CSV, a imagem como entrada, o conhecimento e o assistente. A co
 | Exportação CSV | `pytest tests/test_csv_export.py` | perfis interoperable/excel_br, aspas, fórmula segura, número negativo, ZIP + manifesto, `NO_TABLES_FOUND` |
 | Entrada de imagem | `pytest tests/test_image_input.py` | PNG/JPEG/BMP/GIF/TIFF/WebP, multipágina, EXIF, transparência, limites de quadro/pixel, assinatura |
 | Imagem → TXT | `pytest tests/test_image_pipeline.py` | Imagem → TXT com motor simulado; falha explícita sem OCR e sem texto reconhecido |
-| Conhecimento | `pytest tests/test_knowledge.py` | Chunks determinísticos, orçamento de tokens, ACL por proprietário e coleção |
+| Contexto do assistente | `pytest tests/test_assistant_context.py tests/test_assistant_window_reader.py` | Seleção de documentos, leitura em janelas e orçamento de contexto sem índice de recuperação |
+| Anexos do assistente | `pytest tests/test_assistant_attachments.py` | Ciclo de anexos, propriedade, conversão e citações |
 | Assistente | `pytest tests/test_assistant.py` | Streaming, citação válida, abstenção sem fonte, modo desativado, falha recuperável |
 | Publicação | `pytest tests/test_publication.py` | Aviso publicável, falha fatal em quarentena, qualidade `failed` nunca publica |
 | API de exportação | `pytest tests/test_api_upgrade.py` | `/capabilities`, exports TXT/CSV + download, texto paginado, reexport CRLF/marcador, alvo inválido |
@@ -146,26 +146,19 @@ repositório. Ao executá-la, anote data, máquina, versão do motor e resultado
 
 ## Testando o MiniCPM-OCR (híbrido por região)
 
-O adapter (`engine/ocr/glmocr.py`) é testado em três níveis:
+O cliente MiniCPM (`engine/ocr/minicpm.py`) é testado em dois níveis:
 
-1. **Cliente e geometria (unitário, sem rede)** — `test_ocr_glm.py` injeta
-   fakes de transporte (`poster=`/`getter=`) e cobre: payload enviado ao
-   `/api/generate` (modelo, prompt, `temperature=0`, `num_ctx`, `keep_alive`,
-   `num_gpu`), remoção de blocos ` thinking`, erros HTTP/serviço/vazio, falha de
-   transporte → `OcrUnavailable`, seleção e cache do probe, precedência no
-   registry, projeção de linhas, distribuição ancorada na tinta, parsing do
-   HTML de tabela e recusa de exportar marcação crua.
-2. **Integração real** — `TestRealGlmOcrIntegration` conversa com o Ollama
-   local; é **automaticamente pulado** (`skipif`) quando o serviço ou o modelo
-   não estão presentes, para a suíte não depender de GPU.
-3. **Ponta a ponta** — `test_scanned_page_is_recovered_by_glm_ocr` exige que a
-   página sem camada de texto volte como `text_source="ocr"` e que o evento
-   `OCR_COMPLETED` registre `engine`, `model` e `boxing_method`. Este teste precisa
-   de um Ollama acessível com `openbmb/minicpm-ocr1.0:f16`.
+1. **Cliente (unitário, sem rede)** — `test_ocr_minicpm.py` injeta transporte
+   (`poster=`/`getter=`) e cobre o contrato POST de `/api/show`, payload de
+   `/api/chat`, prompts, opções, parsers, respostas vazias, HTTP e retry.
+2. **Probe real (opt-in)** — `python scripts/vlm_smoke.py` verifica conexão,
+   presença do modelo e reconhecimento de uma imagem usando o Ollama local.
+   O teste requer `openbmb/minicpm-ocr1.0:f16` carregado e pode consumir memória
+   e tempo de inferência.
 
-Os testes de degradação (`no_engine=True` em `run_fixture`) **simulam a
-ausência de motor** em vez de depender do que está instalado na máquina — assim
-o caminho "falha sem inventar" continua verificável mesmo com o MiniCPM-OCR (híbrido por região) ativo.
+Os testes do pipeline que não exercitam OCR usam `internal_test_mode=True` e
+substitutos controlados. Esse modo é interno aos testes e não desativa o
+preflight de conversões públicas.
 
 ## O que cada camada garante
 
@@ -175,7 +168,8 @@ o caminho "falha sem inventar" continua verificável mesmo com o MiniCPM-OCR (h�
 - toda célula planejada corresponde ao valor escrito;
 - todo bloco de texto tem destino (`destination is not None`);
 - a cadeia de hash verifica;
-- páginas digitalizadas/criptografadas falham sem inventar dados;
+- páginas digitalizadas exigem o OCR híbrido; indisponibilidade do modelo falha
+  explicitamente sem inventar dados;
 - página sem texto recuperável → `partial` + `unrecognized_regions` (warn);
   página em branco legítima **não** degrada a qualidade;
 - linha de campo (`Nome: Fulano Exemplo`) nunca é tratada como título de seção;
@@ -224,17 +218,88 @@ cd services/converter
   Cobertura textual não é prova de precisão.
 - **desempenho**: `duration_ms` por execução e por fase são persistidos.
 
-## Não coberto por automação aqui
+## E2E Web contra backend real
 
-- Testes de navegador automatizados: há smoke manual (upload → resultado →
-  auditoria → assistente) contra o backend real. A compilação TypeScript/Vite e
-  a suíte Testing Library cobrem os componentes e a regressão de tipos.
-- `docker compose up`: não há execução registrada da composição neste
-  repositório. Ela foi escrita e revisada; os modos sem container foram executados.
-- OCR real: o MiniCPM-OCR (híbrido por região) depende de um Ollama local com `openbmb/minicpm-ocr1.0:f16` e, para a
-  velocidade medida em [CONVERSION.md](CONVERSION.md), de GPU. Sem isso, o adapter
-  é coberto pelos testes unitários; a qualidade do OCR só é medida pelo stress, que
-  depende do corpus local.
+O projeto agora mantém cenários Playwright em `apps/web/e2e`, usando um backend
+FastAPI e dados temporários. Para executar localmente, instale os navegadores
+Playwright uma vez e rode:
+
+```powershell
+npm --prefix packages/contracts ci
+npm --prefix packages/contracts run build
+Push-Location apps/web
+npm ci
+npx playwright install chromium
+npm run e2e
+Pop-Location
+```
+
+Os cenários integrados P2–P4 foram executados nesta árvore contra backend real,
+com diretórios de dados isolados e sem usar o corpus local de PDFs:
+
+| Fluxo | Evidência | Resultado |
+| --- | --- | --- |
+| P2: prévia/exportação de campos e artefatos (`upload-download.spec.ts`) | upload, CSV/XLSX de campos, TXT e workbook completo | 1/1 aprovado |
+| P3: pacote ZIP consolidado (`upload-download.spec.ts`) | polling até `ready`, consolidado de 3 PDFs, ZIP de 2 históricos e isolamento 404 entre dispositivos | 2/2 aprovado após correção do worker |
+| P3: seleção do histórico (`history-select-all-live-backend.spec.ts`) | filtros, 1.000 IDs e aviso de truncamento | 1/1 aprovado |
+| P4: automação de fonte (`automation-live-backend.spec.ts`, `automation-output-live-backend.spec.ts`) | wizard, concessão de raiz, validação/importação, execução manual, pausa/retomada; espelha 3 XLSX e gera CSV de 3 linhas na pasta autorizada | 2/2 aprovado; sem conflitos |
+| P5: assistente e anexos (`assistant-live-backend.spec.ts`, `assistant-live-cancellation.spec.ts`) | status ready, resposta/citação persistidas, upload PDF inválido, cancelamento e reabertura | 3/3 aprovado |
+| P6: robustez da interface (`ui-live-backend-p6.spec.ts`) | cancelamento contra API real, shell utilizável após recurso ausente, navegação responsiva em 375/768/1280 px | 3/3 aprovado |
+
+P3 passou também no teste residual de 3 PDFs depois da correção de `get_storage`
+no worker; o caso confirma ordem do consolidado e 404 para outro dispositivo.
+O cenário de seleção integral do histórico com filtros passou 1/1 com 1.000 IDs e
+aviso de truncamento. O fluxo P4 de saída recursiva passou com três XLSX espelhados
+e CSV consolidado de três linhas, sob a raiz concedida.
+P5 e P6 passaram conjuntamente em 6/6 cenários Playwright. P5 usa resposta
+determinística de modelo fake isolado (`ASSISTANT_PORT=1`); isso confirma o fluxo
+da interface e API. A suíte Python final pós lifecycle de modelos passou com
+**854 aprovados, 4 ignorados e 137 avisos**.
+
+### Smoke local da release Web (2026-11-30)
+
+O pacote atual foi construído em staging isolado e servido somente em
+`127.0.0.1:8000`; não há evidência de publicação pública, túnel ou serviço Windows.
+O runtime usa Python 3.13 isolado, banco SQLite migrado em cópia, `APP_DATA_DIR`
+durável e SPA com hash verificado. A origem e o backup consistente foram
+preservados para rollback; nenhum PDF do corpus foi usado.
+
+| Verificação | Resultado |
+| --- | --- |
+| Readiness | `/health` e `/api/v1/health/ready` retornaram `200`; uploads aceitos, OCR habilitado e manifesto do layout ONNX válido. |
+| Qwen3.5 9B real | Chat Web com TXT sintético respondeu `QWEN-4827-ORANGE [D1 p.1]`; a citação apontou para o próprio TXT. Configuração do runtime: `ASSISTANT_NUM_GPU=99`, contexto 2048, saída máxima 512, batch 32. |
+| MiniCPM-OCR real | Conversão de PDF sintético image-only concluiu como `validated`; página `scan`, `text_source=ocr`, 40 caracteres OCR e token sintético correto. O modelo PP-DocLayoutV3 ONNX estava habilitado. |
+| Ciclo de vida Ollama | `ASSISTANT_KEEP_ALIVE=0` e `OCR_VLM_KEEP_ALIVE=0` são enviados por requisição. O daemon isolado usa limite de um modelo carregado; `ollama ps` ficou vazio após cada chamada. |
+| Memória no smoke | Qwen GPU: headroom de commit mínimo 2,73 GiB e VRAM livre mínima 9.118 MiB. MiniCPM: headroom mínimo 5,24 GiB e VRAM livre mínima 13.932 MiB. Qwen em CPU foi interrompido preventivamente por headroom abaixo de 2 GiB; o pagefile não foi alterado. |
+
+O smoke prova que os dois modelos funcionaram separadamente nesta máquina e com
+entradas sintéticas pequenas. Não é benchmark de throughput, validação do corpus,
+nem garantia de margem de memória para uso concorrente; o serviço descarrega o
+modelo depois da chamada para evitar residência simultânea de Qwen e MiniCPM.
+
+## Auditoria de dependências
+
+Snapshot de `npm audit` em 2026-11-30, depois de atualizar Zod nos contratos:
+
+| Árvore | Audit de produção | Resultado completo | Estado |
+| --- | --- | --- | --- |
+| `packages/contracts` | 0 | 0 | Zod `4.6.7`; os contratos, build e 19 testes passaram. |
+| `apps/web` | 0 | 3 (2 critical, 1 moderate) | Os avisos restantes estão em Vitest `3.2.7`, `@vitest/mocker` e `tinypool`, dependências de teste; não são incluídos no bundle de produção. A correção proposta pelo audit exige major upgrade do Vitest e ficou fora desta entrega. |
+| `apps/api` (modo NestJS `full`) | 4 high | 7 (4 high, 3 moderate) | Inclui Prisma/configuração e dependências transitivas. Essa stack não faz parte do launch standalone FastAPI; a superfície `full` permanece com pendência de auditoria. |
+
+Zod foi atualizado após o audit identificar risco de consumo excessivo de memória
+em validação de arrays: a versão corrigida indicada pelo advisory é `4.6.6` ou
+posterior ([GHSA-mrhx-c7xc-m3w5](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5));
+os contratos usam `4.6.7`. Os resultados de auditoria refletem os lockfiles
+verificados nessa data e devem ser repetidos antes de uma publicação futura.
+
+## Limites da validação desta release
+
+- A validação do corpus está suspensa. O smoke sintético real do MiniCPM passou,
+  mas não mede qualidade em lote, throughput ou acurácia no corpus.
+- `docker compose up` e publicação pública/túnel não foram executados.
+- Instalação em Windows limpo, assinatura de código, auto-update e medições de
+  memória em cenários grandes não foram validados.
 
 ## Stress contra o corpus dourado (3208 PDFs)
 
@@ -357,17 +422,17 @@ os números com OCR vêm apenas da amostra estratificada acima.
 - Os números dependem do corpus local, que não é versionado: reproduzir a
   medição exige o mesmo corpus.
 
-## Fontes, planilhas, agendador e desktop
+## Web, fontes, planilhas e agendador
 
 ### Suítes determinísticas (CI)
 
 | Suíte | Comando | Cobre |
 | --- | --- | --- |
-| Python | `.venv/Scripts/python.exe -m pytest tests -q` | contratos v3, migrações, leitores XLSX/CSV, fontes/snapshots, importador, calendário/claims, executor, indexação durável, diagnóstico de modelos |
+| Python | `.venv/Scripts/python.exe -m pytest tests -q` | contratos v3, migrações, leitores XLSX/CSV, fontes/snapshots, importador, calendário/claims, executor, fila durável e diagnóstico de modelos |
 | API (Jest) | `npm --prefix apps/api test` | opções/fingerprints, validação de arquivo, paridade de contrato |
-| API (e2e) | `npm --prefix apps/api run test:e2e` | RAG Prisma→run autorizado, submissão interna idempotente |
+| API (e2e) | `npm --prefix apps/api run test:e2e` | contratos HTTP, eventos, lotes, fontes/agendas, anexos do chat, status do assistente, submissões internas idempotentes e rejeição das rotas antigas de indexação |
 | Web (Vitest) | `npm --prefix apps/web test` | telas de Fontes/Agendamentos, validação de upload, upload queue |
-| Desktop (Vitest) | `npm --prefix apps/desktop test` | supervisor, perfil atômico, IPC, gerenciador de modelos |
+| Electron (fora do escopo desta release Web) | `npm --prefix apps/desktop test` | não executado nesta entrega |
 
 ### Testes de integração e manuais
 
@@ -376,13 +441,12 @@ os números com OCR vêm apenas da amostra estratificada acima.
   capabilities, sessão, concessão de raiz, validação, importação e agendamento.
   Resultado medido nesta máquina: readiness em ~1,6 s; importação `completed`
   com 1 arquivo; `run-now` terminando em `no_changes` (dedup correto).
-- Empacotamento Windows real e instalação em máquina limpa: workflow
-  `.github/workflows/desktop.yml` (executa PyInstaller, smoke do binário
-  congelado, electron-builder e verifica `conversor-generator.exe`).
+- Empacotamento/instalador Electron: não executados nem incluídos nesta release Web.
 
-### O que NÃO é coberto por automação aqui
+### Limites desta release Web
 
-- Instalação em Windows limpo sem Node/Python/Docker.
-- OCR/LLM com GPU real (depende de hardware; `OCR_VLM_*`/`ASSISTANT_*`).
-- Assinatura de código e auto-update.
-- Medições de instalador/memória em cenários grandes.
+- A validação do corpus está suspensa; o smoke sintético do MiniCPM não é um
+  benchmark de qualidade em lote.
+- `docker compose up`, publicação pública/túnel, instalação limpa do Windows,
+  assinatura de código e auto-update não foram validados nesta entrega.
+- A empacotagem e os testes do Electron estão fora do escopo desta release Web.

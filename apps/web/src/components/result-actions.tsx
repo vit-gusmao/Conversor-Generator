@@ -33,6 +33,7 @@ import { basename } from '@/lib/format';
 import { downloadBlob } from '@/lib/download';
 import { toast } from '@/stores/ui';
 import { ExportOptionsDialog } from '@/components/export-options-dialog';
+import type { ConversionArtifact } from '@/services/conversions';
 
 export interface ResultActionsProps {
   conversionId: string;
@@ -65,8 +66,9 @@ export function ResultActions({ conversionId, overview, filename }: ResultAction
   const downloadExport = useDownloadExport(conversionId);
   const createExport = useCreateExport(conversionId);
   const [optionsOpen, setOptionsOpen] = useState(false);
+  const [createdArtifacts, setCreatedArtifacts] = useState<ConversionArtifact[]>([]);
 
-  const approved = (exportsQuery.data?.items ?? []).filter(
+  const approved = [...(exportsQuery.data?.items ?? []), ...createdArtifacts].filter(
     (artifact) => artifact.publication_status === 'approved',
   );
   const byFormat = new Map(approved.map((artifact) => [artifact.format, artifact]));
@@ -74,6 +76,8 @@ export function ResultActions({ conversionId, overview, filename }: ResultAction
   const hasExcel = overview.available_formats.includes('xlsx') || byFormat.has('xlsx');
   const txtArtifact = byFormat.get('txt');
   const csvArtifact = byFormat.get('csv') ?? byFormat.get('zip');
+  const fieldsXlsxArtifact = byFormat.get('fields_xlsx');
+  const fieldsCsvArtifact = byFormat.get('fields_csv');
   const hasTables = (overview.counts?.tables ?? 0) > 0;
 
   const base = basename(filename).replace(/\.[^.]+$/, '');
@@ -107,14 +111,28 @@ export function ResultActions({ conversionId, overview, filename }: ResultAction
     createExport.mutate(
       { format, options },
       {
-        onSuccess: (artifact) => {
+        onSuccess: async (artifact) => {
           toast({
             title: `Exportação ${format.toUpperCase()} criada`,
             description: 'O artefato usa o texto já extraído, sem novo OCR.',
             variant: 'success',
           });
-          if (artifact?.download_url) {
-            void exportsQuery.refetch();
+          const refreshed = await exportsQuery.refetch();
+          const readyArtifact =
+            artifact?.publication_status === 'approved'
+              ? artifact
+              : refreshed.data?.items.find(
+                  (item) => item.format === format && item.publication_status === 'approved',
+                );
+          if (readyArtifact?.export_id) {
+            setCreatedArtifacts((current) => [
+              ...current.filter((item) => item.export_id !== readyArtifact.export_id),
+              readyArtifact,
+            ]);
+            const extension = readyArtifact.format === 'zip'
+              ? 'zip'
+              : readyArtifact.format.replace(/^fields_/, '');
+            saveExport(readyArtifact.export_id, `${base}.${extension}`);
           }
         },
         onError: (cause) => toast({ title: 'Falha ao exportar', description: explainError(cause), variant: 'error' }),
@@ -198,15 +216,23 @@ export function ResultActions({ conversionId, overview, filename }: ResultAction
 
           {/* Plano 02/P2-T7: os formatos de campos são opções principais. */}
           <DropdownMenuItem
-            disabled={createExport.isPending}
-            onSelect={() => generate('fields_xlsx')}
+            disabled={createExport.isPending || downloadExport.isPending}
+            onSelect={() =>
+              fieldsXlsxArtifact
+                ? saveExport(fieldsXlsxArtifact.export_id, `${base}.xlsx`)
+                : generate('fields_xlsx')
+            }
           >
             <FileSpreadsheet aria-hidden="true" />
             <span className="flex-1">Planilha de campos (.xlsx)</span>
           </DropdownMenuItem>
           <DropdownMenuItem
-            disabled={createExport.isPending}
-            onSelect={() => generate('fields_csv')}
+            disabled={createExport.isPending || downloadExport.isPending}
+            onSelect={() =>
+              fieldsCsvArtifact
+                ? saveExport(fieldsCsvArtifact.export_id, `${base}.csv`)
+                : generate('fields_csv')
+            }
           >
             <Table2 aria-hidden="true" />
             <span className="flex-1">Campos (.csv)</span>

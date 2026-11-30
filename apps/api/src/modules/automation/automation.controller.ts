@@ -45,10 +45,31 @@ export class AutomationController {
     return this.automation.listRoots(owner.id);
   }
 
+  @Get('source-roots/:rootId/tree')
+  rootTree(@Param('rootId') rootId: string, @Query('path') path: string | undefined, @CurrentUser() user?: AuthenticatedUser): Promise<unknown> {
+    return this.automation.listRootTree(this.requireUser(user).id, rootId, path ?? '');
+  }
+
   @Get('sources')
   listSources(@CurrentUser() user?: AuthenticatedUser): Promise<unknown> {
     const owner = this.requireUser(user);
     return this.automation.listSources(owner.id);
+  }
+
+  @Get('sources/:id/imports')
+  sourceImports(@Param('id') id: string, @Query('limit') limit: string | undefined, @CurrentUser() user?: AuthenticatedUser): Promise<unknown> {
+    const parsed = Number(limit ?? 20);
+    return this.automation.sourceImports(this.requireUser(user).id, id, Number.isFinite(parsed) ? parsed : 20);
+  }
+
+  @Get('automation/settings')
+  automationSettings(@CurrentUser() user?: AuthenticatedUser): Promise<unknown> {
+    return this.automation.getAutomationSettings(this.requireUser(user).id);
+  }
+
+  @Put('automation/settings')
+  updateAutomationSettings(@Body() body: unknown, @CurrentUser() user?: AuthenticatedUser): Promise<unknown> {
+    return this.automation.updateAutomationSettings(this.requireUser(user), body);
   }
 
   @Post('sources')

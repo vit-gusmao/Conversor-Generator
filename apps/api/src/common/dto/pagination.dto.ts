@@ -1,5 +1,5 @@
-import { Type } from 'class-transformer';
-import { IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
+import { Transform, Type } from 'class-transformer';
+import { IsBoolean, IsIn, IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
 
 export const DEFAULT_PAGE_SIZE = 20;
 export const MAX_PAGE_SIZE = 100;
@@ -26,6 +26,11 @@ export class PaginationQueryDto {
 
 export class ListConversionsQueryDto extends PaginationQueryDto {
   @IsOptional()
+  @Transform(({ value }) => value === true || value === 'true')
+  @IsBoolean()
+  ids_only?: boolean;
+
+  @IsOptional()
   @IsString({ message: 'status deve ser um texto' })
   @MaxLength(64)
   status?: string;
@@ -34,4 +39,8 @@ export class ListConversionsQueryDto extends PaginationQueryDto {
   @IsString({ message: 'q deve ser um texto' })
   @MaxLength(200)
   q?: string;
+
+  @IsOptional()
+  @IsIn(['all', 'upload', 'source_import', 'chat_attachment'])
+  origin?: string;
 }

@@ -5,6 +5,7 @@ import {
   canonicalOptionsJson,
   normalizeConversionOptions,
   type ConversionListItem,
+  type ConversionIdsResponse,
   type ConversionOptionsV2,
   type ConversionOptionsV3,
   type Paginated,
@@ -101,6 +102,7 @@ export class ConversionsService {
     file: UploadedPdfFile | undefined,
     idempotencyKey?: string,
     rawOptions?: unknown,
+    origin: 'upload' | 'source_import' | 'chat_attachment' = 'upload',
   ): Promise<CreateConversionResponse> {
     if (!file || !file.buffer || file.buffer.length === 0) {
       throw ApiError.badRequest(ERROR_CODES.INVALID_FILE, { reason: 'empty_file' });
@@ -113,14 +115,18 @@ export class ConversionsService {
     });
 
     const isImage = inspection.kind === 'image' && Boolean(inspection.image_format);
+    const isSpreadsheet = inspection.kind === 'spreadsheet' && inspection.spreadsheet_format === 'xlsx';
+    if (!inspection.is_pdf && !isImage && !isSpreadsheet) {
+      throw ApiError.badRequest(ERROR_CODES.INVALID_FILE, { reason: 'unsupported_chat_attachment' });
+    }
     const extension = isImage
       ? extensionForImageFormat(inspection.image_format as string)
-      : 'pdf';
-    const mimeType = inspection.mime_type ?? (isImage ? 'image/*' : 'application/pdf');
+      : isSpreadsheet ? 'xlsx' : 'pdf';
+    const mimeType = inspection.mime_type ?? (isImage ? 'image/*' : isSpreadsheet ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'application/pdf');
 
     // Options are normalised once, here, and travel to the engine untouched.
     // Invalid choices (including any attempt to cap pages) fail before storage.
-    const options = this.normalizeOptions(rawOptions, isImage ? 'image' : 'pdf');
+    const options = this.normalizeOptions(rawOptions, isImage ? 'image' : isSpreadsheet ? 'spreadsheet' : 'pdf');
 
     const sha256 = inspection.sha256;
     const storageKey = storageKeyForSha256(sha256, extension, user.id);
@@ -139,7 +145,7 @@ export class ConversionsService {
         validation: toValidationReport(inspection),
       },
       options,
-      { idempotencyKey: idempotencyKey?.trim() },
+      { idempotencyKey: idempotencyKey?.trim(), origin },
     );
   }
 
@@ -154,7 +160,7 @@ export class ConversionsService {
     user: AuthenticatedUser,
     source: StoredSource,
     options: ConversionOptionsV2 | ConversionOptionsV3,
-    meta: { idempotencyKey?: string; documentId?: string } = {},
+    meta: { idempotencyKey?: string; documentId?: string; origin?: 'upload' | 'source_import' | 'chat_attachment' } = {},
   ): Promise<CreateConversionResponse> {
     const { sha256, filename } = source;
     const key = meta.idempotencyKey?.trim();
@@ -177,6 +183,7 @@ export class ConversionsService {
         key,
         fingerprint,
         queuedProgress,
+        origin: meta.origin ?? 'upload',
       });
     } catch (error) {
       // Two requests with the same key raced past the lookup above. The unique
@@ -242,7 +249,7 @@ export class ConversionsService {
     user: AuthenticatedUser,
     source: StoredSource,
     options: ConversionOptionsV2 | ConversionOptionsV3,
-    meta: { key?: string; fingerprint: string; queuedProgress: number },
+    meta: { key?: string; fingerprint: string; queuedProgress: number; origin: 'upload' | 'source_import' | 'chat_attachment' },
   ): Promise<QueuedInsert> {
     const { storageKey, sha256, sizeBytes, filename, mimeType } = source;
     const { key, fingerprint, queuedProgress } = meta;
@@ -264,6 +271,7 @@ export class ConversionsService {
         data: {
           documentId: document.id,
           ownerId: user.id,
+          origin: meta.origin,
           status: 'received',
           stage: 'receive',
           progress: 0,
@@ -318,6 +326,13 @@ export class ConversionsService {
         {
           conversionId: conversion.id,
           runId: run.id,
+          ownerId: user.id,
+          origin: meta.origin,
+          documentId: document.id,
+          mimeType: document.mimeType,
+          sizeBytes: document.sizeBytes,
+          sha256: document.sha256,
+          pageCount: document.pageCount,
           storageKey,
           filename,
           options: { conversionOptions: options },
@@ -340,6 +355,8 @@ export class ConversionsService {
 
     const where: Prisma.ConversionWhereInput = { ownerId: user.id, deletedAt: null };
     if (query.status) where.status = query.status;
+    if (query.origin && query.origin !== 'all') where.origin = query.origin;
+    else if (!query.origin) where.origin = { not: 'chat_attachment' };
 
     const search = query.q?.trim();
     if (search) {
@@ -366,6 +383,20 @@ export class ConversionsService {
       page,
       page_size: pageSize,
     };
+  }
+
+  async listIds(user: AuthenticatedUser, query: ListConversionsQueryDto): Promise<ConversionIdsResponse> {
+    const where: Prisma.ConversionWhereInput = { ownerId: user.id, deletedAt: null };
+    if (query.status) where.status = query.status;
+    if (query.origin && query.origin !== 'all') where.origin = query.origin;
+    else if (!query.origin) where.origin = { not: 'chat_attachment' };
+    const search = query.q?.trim();
+    if (search) where.document = { filename: { contains: search } };
+    const [total, rows] = await Promise.all([
+      this.prisma.conversion.count({ where }),
+      this.prisma.conversion.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 1000, select: { id: true } }),
+    ]);
+    return { ids: rows.map((row) => row.id), total, truncated: total > rows.length };
   }
 
   async getDetailResponse(user: AuthenticatedUser, id: string) {
@@ -511,6 +542,13 @@ export class ConversionsService {
           {
             conversionId: row.id,
             runId: run.id,
+            ownerId: row.ownerId,
+            origin: row.origin,
+            documentId: row.document.id,
+            mimeType: row.document.mimeType,
+            sizeBytes: row.document.sizeBytes,
+            sha256: row.document.sha256,
+            pageCount: row.document.pageCount,
             storageKey: row.document.storageKey,
             filename: row.document.filename,
             options: { conversionOptions: options },

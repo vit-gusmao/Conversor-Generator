@@ -40,6 +40,10 @@ import { formatDateTime, formatNumber, truncate } from '@/lib/format';
 import { STATUS_LABELS } from '@/lib/labels';
 import { progressForStatus } from '@/lib/status';
 import { toast } from '@/stores/ui';
+import { SelectionBar } from '@/components/selection/selection-bar';
+import { listConversionIds } from '@/services/conversions';
+import { useSelection } from '@/hooks/use-selection';
+import { useCreateBundle } from '@/hooks/use-bundles';
 
 const PAGE_SIZE = 20;
 
@@ -48,25 +52,64 @@ export function HistoryPage() {
   const navigate = useNavigate();
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState<ConversionStatus | 'all'>('all');
+  const [origin, setOrigin] = useState<'visible' | 'all' | 'upload' | 'source_import' | 'chat_attachment'>('visible');
   const [page, setPage] = useState(1);
   const [pendingDelete, setPendingDelete] = useState<ConversionListItem | null>(null);
   const debouncedSearch = useDebouncedValue(search, 350);
   const deleteMutation = useDeleteConversion();
+  const selection = useSelection();
+  const createBundle = useCreateBundle();
 
   useEffect(() => {
     setPage(1);
-  }, [debouncedSearch, status]);
+    selection.clear();
+  }, [debouncedSearch, status, origin, selection.clear]);
 
   const history = useConversions({
     page,
     page_size: PAGE_SIZE,
     status: status === 'all' ? null : status,
     q: debouncedSearch,
+    origin: origin === 'visible' ? null : origin,
   });
 
   const items = history.data?.items ?? [];
   const total = history.data?.total ?? 0;
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const pageIds = items.map((item) => item.conversion_id);
+  const allPageSelected = pageIds.length > 0 && pageIds.every((id) => selection.isSelected(id));
+
+  async function selectAllFiltered() {
+    try {
+      const response = await listConversionIds({ status: status === 'all' ? null : status, q: debouncedSearch, origin: origin === 'visible' ? null : origin });
+      selection.replace(response.ids);
+      toast({
+        title: response.truncated ? 'Seleção limitada a 1.000 conversões' : 'Resultados selecionados',
+        description: `${response.ids.length} de ${formatNumber(response.total)} conversões selecionadas.`,
+        variant: response.truncated ? 'warning' : 'info',
+      });
+    } catch (error) {
+      toast({ title: 'Não foi possível selecionar todos os resultados', description: explainError(error), variant: 'error' });
+    }
+  }
+
+  async function createRowBundle(conversionId: string, format: 'xlsx' | 'txt' | 'csv' | 'fields_xlsx' | 'fields_csv' | 'original') {
+    try {
+      await createBundle.mutateAsync({ conversion_ids: [conversionId], kind: 'zip', formats: [format] });
+      toast({ title: 'Download solicitado', description: 'O arquivo será baixado quando o pacote estiver pronto.', variant: 'info' });
+    } catch (error) {
+      toast({ title: 'Não foi possível gerar o arquivo', description: explainError(error), variant: 'error' });
+    }
+  }
+
+  async function deleteSelected() {
+    let deleted = 0;
+    for (const id of selection.selectedIds) {
+      try { await deleteMutation.mutateAsync(id); deleted += 1; }
+      catch (error) { toast({ title: `${deleted} conversões excluídas`, description: explainError(error), variant: 'warning' }); break; }
+    }
+    selection.clear();
+  }
 
   async function handleDelete() {
     if (!pendingDelete) return;
@@ -138,6 +181,16 @@ export function HistoryPage() {
               </Select>
             </div>
           </div>
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-muted-2" id="origin-filter-label">Origem</span>
+            <div className="w-40"><Select value={origin} onValueChange={(value) => setOrigin(value as typeof origin)}>
+              <SelectTrigger aria-labelledby="origin-filter-label"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="visible">Uploads e fontes</SelectItem><SelectItem value="all">Todas</SelectItem>
+                <SelectItem value="upload">Upload</SelectItem><SelectItem value="source_import">Fonte</SelectItem><SelectItem value="chat_attachment">Chat</SelectItem>
+              </SelectContent>
+            </Select></div>
+          </div>
           <Badge variant="secondary" className="justify-center py-1.5">
             {formatNumber(total)} no total
           </Badge>
@@ -174,9 +227,14 @@ export function HistoryPage() {
       ) : (
         <>
           <div className="rounded-[var(--radius-card)] border border-border bg-surface/60">
+            <div className="flex flex-wrap items-center gap-3 border-b border-border p-3 text-sm">
+              <label className="flex items-center gap-2"><input type="checkbox" aria-label="Selecionar esta página" checked={allPageSelected} onChange={(event) => selection.selectPage(pageIds, event.target.checked)} />Selecionar página</label>
+              {total > items.length ? <Button variant="link" size="sm" onClick={() => void selectAllFiltered()}>Selecionar todos os {formatNumber(total)} resultados</Button> : null}
+            </div>
             <Table>
               <TableHeader>
                 <TableRow>
+                  <TableHead><span className="sr-only">Selecionar</span></TableHead>
                   <TableHead>Arquivo</TableHead>
                   <TableHead>Status</TableHead>
                   <TableHead className="w-40">Progresso</TableHead>
@@ -192,6 +250,7 @@ export function HistoryPage() {
                   const percent = progressForStatus(item.status, item.progress) * 100;
                   return (
                     <TableRow key={item.conversion_id}>
+                      <TableCell><input type="checkbox" aria-label={`Selecionar ${item.filename}`} checked={selection.isSelected(item.conversion_id)} onChange={(event) => selection.toggle(item.conversion_id, event.target.checked, pageIds, false)} /></TableCell>
                       <TableCell className="max-w-64">
                         <Link
                           to={`/conversions/${item.conversion_id}`}
@@ -201,6 +260,7 @@ export function HistoryPage() {
                           <FileSpreadsheet className="size-3.5 shrink-0 text-muted-2" aria-hidden="true" />
                           <span className="truncate">{truncate(item.filename, 42)}</span>
                         </Link>
+                        {item.origin ? <Badge variant="outline" className="ml-2 py-0 text-[10px]">{item.origin === 'chat_attachment' ? 'Chat' : item.origin === 'source_import' ? 'Fonte' : 'Upload'}</Badge> : null}
                         {item.page_count !== null ? (
                           <p className="mt-0.5 text-[11px] text-muted-2">{formatNumber(item.page_count)} páginas</p>
                         ) : null}
@@ -258,6 +318,9 @@ export function HistoryPage() {
                               Ver auditoria
                             </DropdownMenuItem>
                             <DropdownMenuSeparator />
+                            <DropdownMenuItem onSelect={() => void createRowBundle(item.conversion_id, 'xlsx')}><FileSpreadsheet aria-hidden="true" />Baixar Excel</DropdownMenuItem>
+                            <DropdownMenuItem onSelect={() => void createRowBundle(item.conversion_id, 'original')}><FileText aria-hidden="true" />Baixar PDF original</DropdownMenuItem>
+                            <DropdownMenuSeparator />
                             <DropdownMenuItem destructive onSelect={() => setPendingDelete(item)}>
                               <Trash2 aria-hidden="true" />
                               Excluir
@@ -314,6 +377,7 @@ export function HistoryPage() {
         destructive
         onConfirm={handleDelete}
       />
+      <SelectionBar selectedIds={selection.selectedIds} onClear={selection.clear} onDelete={deleteSelected} />
     </div>
   );
 }

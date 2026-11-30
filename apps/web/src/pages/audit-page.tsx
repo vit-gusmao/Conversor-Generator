@@ -171,6 +171,15 @@ export function AuditPage() {
         }
       />
 
+      {issues.isError ? (
+        <Alert variant="error" title="Não foi possível carregar as inconsistências" className="mb-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <span>{explainError(issues.error)}</span>
+            <Button variant="secondary" size="sm" onClick={() => void issues.refetch()}>Tentar novamente</Button>
+          </div>
+        </Alert>
+      ) : null}
+
       {issueItems.length > 0 ? (
         <Alert variant="warning" title={`${formatNumber(issueItems.length)} inconsistência(s) registrada(s)`} className="mb-4">
           <div className="flex flex-wrap items-center gap-2">

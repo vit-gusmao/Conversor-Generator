@@ -1,19 +1,21 @@
 {
-  "conversion_id": "conv_17acd5a248b748178a0612b18e62f65e",
-  "run_id": "run_892fbd3dfee44886a80c6cfc27d0c280",
+  "conversion_id": "conv_af3d4b8dbd48456497dda55c825b7ab4",
+  "run_id": "run_23a1d29d4c3441c691770fbbfb5e776e",
   "status": "completed",
   "quality": "validated",
   "publication_status": "approved",
   "counts": {
     "pages": 1,
     "tables": 1,
-    "sheets": 4,
-    "cells": 38,
-    "records": 1,
-    "fields": 38
+    "sheets": 5,
+    "cells": 36,
+    "records": 2,
+    "fields": 37
   },
   "available_formats": [
     "csv",
+    "fields_csv",
+    "fields_xlsx",
     "txt",
     "xlsx"
   ],
@@ -27,6 +29,6 @@
   "partial": false,
   "pages_failed": 0,
   "pages_total": 1,
-  "download_url": "/api/v1/conversions/conv_17acd5a248b748178a0612b18e62f65e/download",
-  "audit_url": "/api/v1/conversions/conv_17acd5a248b748178a0612b18e62f65e/audit"
+  "download_url": "/api/v1/conversions/conv_af3d4b8dbd48456497dda55c825b7ab4/download",
+  "audit_url": "/api/v1/conversions/conv_af3d4b8dbd48456497dda55c825b7ab4/audit"
 }

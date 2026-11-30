@@ -5,6 +5,9 @@ import type {
   AuditEvent,
   AuditIssue,
   AuditSummary,
+  BundleListResponse,
+  BundleSummary,
+  CreateBundleRequest,
   ConversionOptionsV2,
   ConversionStatus,
   PageAudit,
@@ -62,6 +65,14 @@ export interface ConverterJobState {
   events?: ConverterJobEvent[];
 }
 
+export interface WaitForRunOptions {
+  timeoutMs?: number;
+  pollIntervalMs?: number;
+}
+
+const DEFAULT_RUN_VISIBLE_TIMEOUT_MS = 10_000;
+const DEFAULT_RUN_POLL_INTERVAL_MS = 100;
+
 export interface EnqueueOptions {
   /**
    * Canonical, fully normalised options. When present this is what the engine
@@ -81,6 +92,13 @@ export interface EnqueueOptions {
 export interface EnqueueRequest {
   runId: string;
   conversionId: string;
+  ownerId: string;
+  origin: 'upload' | 'source_import' | 'chat_attachment';
+  documentId: string;
+  mimeType: string;
+  sizeBytes: number;
+  sha256: string;
+  pageCount: number | null;
   storageKey: string;
   filename: string;
   options?: EnqueueOptions;
@@ -111,6 +129,19 @@ export interface DownloadPayload {
   contentType: string;
   contentLength: number | null;
   filename: string;
+}
+
+export interface BundleEngineItem {
+  conversion_id: string;
+  run_id: string;
+  display_name: string;
+}
+
+export interface CreateEngineBundleRequest extends Omit<CreateBundleRequest, 'batch_id' | 'consolidated_format'> {
+  owner_id: string;
+  batch_id: string | null;
+  consolidated_format: 'xlsx' | 'csv' | null;
+  items: BundleEngineItem[];
 }
 
 export interface PreviewParams {
@@ -242,6 +273,13 @@ export class ConverterClient {
     const body = {
       run_id: request.runId,
       conversion_id: request.conversionId,
+      owner_id: request.ownerId,
+      origin: request.origin,
+      document_id: request.documentId,
+      mime_type: request.mimeType,
+      size_bytes: request.sizeBytes,
+      sha256: request.sha256,
+      page_count: request.pageCount,
       storage_key: request.storageKey,
       filename: request.filename,
       options: this.toEngineOptions(request.options),
@@ -273,6 +311,50 @@ export class ConverterClient {
   async status(runId: string): Promise<ConverterJobState> {
     const payload = await this.requestJson<Json>(runId, DEFAULT_JOB_SUFFIX);
     return this.normaliseState(runId, payload);
+  }
+
+  /**
+   * Waits for the durable outbox dispatcher to publish a run to the engine.
+   * Conversion creation commits the API rows before its asynchronous enqueue,
+   * so callers that immediately register engine-owned metadata must tolerate
+   * a short period where the job endpoint still returns 404.
+   */
+  async waitForRun(
+    runId: string,
+    conversionId: string,
+    options: WaitForRunOptions = {},
+  ): Promise<ConverterJobState> {
+    const timeoutMs = Math.max(0, options.timeoutMs ?? DEFAULT_RUN_VISIBLE_TIMEOUT_MS);
+    const pollIntervalMs = Math.max(1, options.pollIntervalMs ?? DEFAULT_RUN_POLL_INTERVAL_MS);
+    const deadline = Date.now() + timeoutMs;
+
+    while (true) {
+      try {
+        const state = await this.status(runId);
+        if (state.run_id === runId && state.conversion_id === conversionId) return state;
+        if (state.conversion_id && state.conversion_id !== conversionId) {
+          throw ApiError.conflict(ERROR_CODES.NOT_READY, {
+            reason: 'converter_run_conversion_mismatch',
+            conversion_id: conversionId,
+            run_id: runId,
+            actual_conversion_id: state.conversion_id,
+          });
+        }
+      } catch (error) {
+        if (!(error instanceof ApiError && error.status === 404)) throw error;
+      }
+
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) break;
+      await new Promise<void>((resolve) => setTimeout(resolve, Math.min(pollIntervalMs, remainingMs)));
+    }
+
+    throw ApiError.conflict(ERROR_CODES.NOT_READY, {
+      reason: 'converter_run_not_visible',
+      conversion_id: conversionId,
+      run_id: runId,
+      timeout_ms: timeoutMs,
+    });
   }
 
   async result(runId: string): Promise<ResultSummary> {
@@ -336,6 +418,61 @@ export class ConverterClient {
       contentLength: this.readContentLength(response),
       filename: this.readFilename(response) ?? `conversao-${runId}.xlsx`,
     };
+  }
+
+  async createBundle(
+    request: CreateEngineBundleRequest,
+    idempotencyKey: string,
+  ): Promise<BundleSummary> {
+    return this.requestJson<BundleSummary>(null, null, {
+      method: 'POST',
+      body: JSON.stringify(request),
+      headers: { 'Idempotency-Key': idempotencyKey, 'x-owner-id': request.owner_id },
+    }, undefined, '/bundles');
+  }
+
+  async listBundles(ownerId: string, batchId?: string, limit = 50): Promise<BundleListResponse> {
+    return this.requestJson<BundleListResponse>(null, null, {
+      method: 'GET',
+      headers: { 'x-owner-id': ownerId },
+    }, { batch_id: batchId, limit }, '/bundles');
+  }
+
+  async getBundle(ownerId: string, bundleId: string): Promise<BundleSummary> {
+    return this.requestJson<BundleSummary>(null, null, {
+      method: 'GET',
+      headers: { 'x-owner-id': ownerId },
+    }, undefined, `/bundles/${encodeURIComponent(bundleId)}`);
+  }
+
+  async downloadBundle(ownerId: string, bundleId: string, filename: string): Promise<DownloadPayload> {
+    const { response, url, release } = await this.requestRaw(
+      null,
+      null,
+      { method: 'GET', headers: { 'x-owner-id': ownerId, Accept: '*/*' } },
+      undefined,
+      `/bundles/${encodeURIComponent(bundleId)}/download`,
+    );
+    if (!response.body) {
+      release();
+      throw ApiError.converterUnavailable({ reason: 'empty_bundle_download_body', bundle_id: bundleId });
+    }
+    const stream = Readable.fromWeb(response.body as unknown as Parameters<typeof Readable.fromWeb>[0]);
+    stream.once('close', release);
+    const length = Number(response.headers.get('content-length'));
+    return {
+      stream,
+      contentType: response.headers.get('content-type') ?? 'application/octet-stream',
+      contentLength: Number.isFinite(length) && length > 0 ? length : null,
+      filename,
+    };
+  }
+
+  async deleteBundle(ownerId: string, bundleId: string): Promise<void> {
+    await this.requestJson<unknown>(null, null, {
+      method: 'DELETE',
+      headers: { 'x-owner-id': ownerId },
+    }, undefined, `/bundles/${encodeURIComponent(bundleId)}`);
   }
 
   /* ------------------------------- audit --------------------------------- */
@@ -503,8 +640,8 @@ export class ConverterClient {
         headers: {
           Accept: 'application/json',
           'x-internal-token': this.token,
+          ...((init.headers as Record<string, string> | undefined) ?? {}),
           ...(init.body ? { 'Content-Type': 'application/json' } : {}),
-          ...(init.headers as Record<string, string> | undefined),
         },
         signal: controller.signal,
       });

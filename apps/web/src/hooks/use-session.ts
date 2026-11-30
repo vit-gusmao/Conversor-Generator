@@ -8,6 +8,7 @@ export interface SessionState {
   user: User | null;
   status: SessionStatus;
   error: string | null;
+  retry: () => Promise<string | null>;
 }
 
 /**
@@ -27,5 +28,5 @@ export function useEnsureSession(): SessionState {
     }
   }, [token, status, ensureSession]);
 
-  return { token, user, status, error };
+  return { token, user, status, error, retry: ensureSession };
 }

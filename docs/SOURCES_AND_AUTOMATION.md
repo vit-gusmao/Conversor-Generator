@@ -61,8 +61,8 @@ diferente retorna 409 `IDEMPOTENCY_KEY_REUSED`. Duas importações simultâneas 
 mesma fonte retornam 409 `SOURCE_IMPORT_BUSY`. Com `SOURCE_IMPORTS_ENABLED=false`,
 o início responde 409 `FEATURE_DISABLED`; o histórico continua legível.
 
-Estados da importação: `pending → scanning → submitting → converting → indexing`
-e, no fim, `completed | partial | failed | cancelled`. Estados dos itens:
+Estados da importação: `pending → scanning → submitting → converting` e, no
+fim, `completed | partial | failed | cancelled`. Estados dos itens:
 `captured`, `submitted`, `queued`, `completed`, `skipped`, `failed`. Em item
 com falha, o código fica no próprio item (`SOURCE_CHANGED`, `SOURCE_BUSY`,
 `SOURCE_MISSING`, `FILE_TOO_LARGE`, `SNAPSHOT_MISSING`, `CONVERSION_FAILED`).
@@ -101,7 +101,7 @@ conversão.
 - Estados: `queued → running → waiting_children → succeeded | partial |
   no_changes | failed`; `cancelling` entre o pedido e o fim; `skipped` e
   `cancelled` conforme a política. `succeeded` só depois de todos os filhos
-  terminais (e da indexação, se solicitada).
+  terminais.
 - Falhas transitórias (gateway indisponível ou com timeout, HTTP 5xx, 408, 429,
   erro de conexão) devolvem a ocorrência para `queued` com horário mínimo de
   nova tentativa: 30 s, 120 s e 300 s após a 1ª, 2ª e 3ª falha. A tentativa
@@ -120,18 +120,17 @@ conversão.
   Não há mais `FEATURE_DISABLED` nesta rota.
 - Cancelar é durável e idempotente; resultado já publicado permanece histórico.
 
-## 5. Indexação (RAG)
+## 5. Versões de documentos de origem
 
-- A busca continua **lexical**; trocar o LLM gerador não reconstrói chunks.
-- No modo full, o gateway resolve `conversion_id → documento/run` no Prisma com
-  ownership e envia referências autorizadas ao motor; um id alheio responde
-  `not_found` sem chamada.
-- Indexação agendada é durável: jobs persistidos em `knowledge_index_jobs`,
-  com lease e renovação. O loop de automação despacha os jobs deixados em
-  `queued` e os leases de workers mortos. No startup, os jobs `running` órfãos
-  são recuperados.
-- A busca consulta somente as versões ativas dos documentos: cada fonte tem a
-  cabeça (`source_knowledge_heads`) apontando para a geração vigente.
+- A importação guarda o vínculo da conversão concluída numa coleção de
+  documentos. Uma conversa pode selecionar conversões individuais ou uma
+  coleção como contexto.
+- `source_knowledge_heads` aponta para a conversão ativa e a geração de cada
+  arquivo lógico importado. A atualização usa comparação com a geração
+  observada, impedindo que uma tentativa atrasada substitua uma versão nova.
+- Essa geração controla a versão da fonte; não há busca em trechos nem jobs de
+  indexação no assistente. O texto por página é lido diretamente das conversões
+  e anexos selecionados.
 
 ## 6. Modelos locais (desktop)
 

@@ -130,7 +130,9 @@ docker build -f services/converter/Dockerfile -t pdf2x-converter .
 ```
 
 A imagem (`python:3.12-slim`) instala Tesseract com o pacote de idioma português,
-as bibliotecas do OpenCV e os extras `full` e `postgres`. Ela executa como usuário
+as bibliotecas do OpenCV e os extras `full` e `postgres`. Tesseract não é fallback
+do pipeline híbrido público de PDF. O modelo PP-DocLayoutV3 e o Ollama/MiniCPM-OCR
+não são embutidos na imagem e precisam estar disponíveis no runtime. Ela executa como usuário
 sem privilégios (uid 10001). Dentro do contêiner, os caminhos padrão ficam em
 `/app/data/` (o diretório de trabalho é `/app`). A imagem também cria `/data/storage`,
 mas nenhum padrão aponta para ele: para usá-lo, defina `STORAGE_LOCAL_ROOT=/data/storage`

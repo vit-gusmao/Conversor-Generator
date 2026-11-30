@@ -30,6 +30,7 @@ T0 = datetime(2026, 11, 19, 12, 0, tzinfo=UTC)
 @pytest.fixture(autouse=True)
 def _clean_automation_tables(monkeypatch):
     from automation.models import AutomationEventRow, AutomationRunRow, AutomationScheduleRow
+    from automation.repository import AutomationRepository
     from models.db import get_session_factory, init_db
 
     init_db()
@@ -38,6 +39,7 @@ def _clean_automation_tables(monkeypatch):
         session.execute(delete(AutomationEventRow))
         session.execute(delete(AutomationRunRow))
         session.execute(delete(AutomationScheduleRow))
+        AutomationRepository().set_paused(session, False)
         session.commit()
     finally:
         session.close()

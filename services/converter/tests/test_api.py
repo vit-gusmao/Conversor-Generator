@@ -179,6 +179,97 @@ def test_history_lists_only_owner_conversions(api_client, pdf_paths):
     assert all(item["filename"] for item in listing["items"])
 
 
+def test_history_ids_only_origin_pagination_and_ownership_contract(api_client):
+    from datetime import UTC, datetime, timedelta
+
+    from models.db import PublicConversionRow, PublicDocumentRow, get_session_factory
+
+    headers = {"x-device-id": "dev_history_ids_contract"}
+    owner_id = api_client.get("/api/v1/auth/me", headers=headers).json()["id"]
+    other_headers = {"x-device-id": "dev_history_ids_other"}
+    other_owner_id = api_client.get("/api/v1/auth/me", headers=other_headers).json()["id"]
+    now = datetime.now(UTC)
+    documents = []
+    conversions = []
+
+    def add_conversion(suffix: str, filename: str, origin: str, *, owner: str = owner_id, deleted=False):
+        document_id = f"doc_history_ids_{suffix}"
+        conversion_id = f"conv_history_ids_{suffix}"
+        documents.append(PublicDocumentRow(
+            id=document_id,
+            filename=filename,
+            mime_type="application/pdf",
+            size_bytes=1,
+            sha256=(suffix.encode().hex() + "0" * 64)[:64],
+            storage_key=f"documents/history/{suffix}.pdf",
+            owner_id=owner,
+            created_at=now,
+        ))
+        conversions.append(PublicConversionRow(
+            id=conversion_id,
+            document_id=document_id,
+            owner_id=owner,
+            status="completed",
+            quality="validated",
+            origin=origin,
+            created_at=now - timedelta(microseconds=len(conversions)),
+            deleted_at=now if deleted else None,
+        ))
+        return conversion_id
+
+    add_conversion("upload", "visible-upload.pdf", "upload")
+    add_conversion("import-a", "source-import-a.pdf", "source_import")
+    add_conversion("import-b", "source-import-b.pdf", "source_import")
+    add_conversion("chat", "chat-attachment.pdf", "chat_attachment")
+    add_conversion("deleted", "deleted-import.pdf", "source_import", deleted=True)
+    other_conversion_id = add_conversion("other-owner", "other-owner.pdf", "upload", owner=other_owner_id)
+    expected_import_ids = [
+        add_conversion(f"selectall-{index:04d}", f"selectall-{index:04d}.pdf", "source_import")
+        for index in range(1002)
+    ]
+    session = get_session_factory()()
+    try:
+        session.add_all(documents)
+        session.flush()
+        session.add_all(conversions)
+        session.commit()
+    finally:
+        session.close()
+
+    source_page = api_client.get(
+        "/api/v1/conversions?origin=source_import&page=2&page_size=1",
+        headers=headers,
+    )
+    assert source_page.status_code == 200, source_page.text
+    assert source_page.json()["total"] == 1004
+    assert source_page.json()["page"] == 2
+    assert len(source_page.json()["items"]) == 1
+    assert source_page.json()["items"][0]["origin"] == "source_import"
+
+    visible = api_client.get("/api/v1/conversions?page_size=100", headers=headers).json()
+    all_origins = api_client.get("/api/v1/conversions?origin=all&page_size=100", headers=headers).json()
+    assert visible["total"] == 1005
+    assert all_origins["total"] == 1006
+
+    selected = api_client.get(
+        "/api/v1/conversions?ids_only=true&origin=source_import&q=selectall-&page=99&page_size=1",
+        headers=headers,
+    )
+    assert selected.status_code == 200, selected.text
+    assert selected.json() == {
+        "ids": expected_import_ids[:1000],
+        "total": 1002,
+        "truncated": True,
+    }
+
+    other_owner = api_client.get(
+        "/api/v1/conversions?ids_only=true&origin=all",
+        headers=other_headers,
+    )
+    assert other_owner.status_code == 200, other_owner.text
+    assert other_owner.json() == {"ids": [other_conversion_id], "total": 1, "truncated": False}
+
+
 def test_sse_replays_events(api_client, pdf_paths):
     created = upload(api_client, pdf_paths["simple_field"], "dev_sse")
     conversion_id = created.json()["conversion_id"]

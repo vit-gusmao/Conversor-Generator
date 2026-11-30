@@ -1,5 +1,6 @@
 import type {
   Conversion,
+  ConversionIdsResponse,
   ConversionListItem,
   ConversionStatus,
   Paginated,
@@ -20,6 +21,7 @@ export interface ListConversionsParams {
   q?: string | null;
   page?: number;
   page_size?: number;
+  origin?: 'all' | 'upload' | 'source_import' | 'chat_attachment' | null;
 }
 
 function idempotencyKey(): string {
@@ -85,10 +87,18 @@ export interface Capabilities {
   ocr: { available: boolean; selected?: string | null; engines?: unknown };
   limits: {
     max_bytes: number;
-    max_pages: number;
+    max_pages: number | null;
     max_image_frames?: number;
     max_image_megapixels?: number;
     max_job_megapixels?: number;
+  };
+  assistant?: { enabled: boolean; model: string; local: boolean };
+  features?: {
+    source_imports: boolean;
+    spreadsheet_input: boolean;
+    automation_executor: boolean;
+    desktop_host: boolean;
+    runtime_mode: string;
   };
 }
 
@@ -165,7 +175,14 @@ export async function listConversions(
       q: params.q?.trim() ? params.q.trim() : undefined,
       page: params.page ?? 1,
       page_size: params.page_size ?? 20,
+        origin: params.origin ?? undefined,
     },
+  });
+}
+
+export async function listConversionIds(params: Pick<ListConversionsParams, 'status' | 'q' | 'origin'>): Promise<ConversionIdsResponse> {
+  return apiFetch<ConversionIdsResponse>('/conversions', {
+      query: { ids_only: true, status: params.status, q: params.q, origin: params.origin ?? undefined },
   });
 }
 

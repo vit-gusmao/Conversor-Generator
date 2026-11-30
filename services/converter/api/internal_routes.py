@@ -13,21 +13,25 @@ from fastapi import APIRouter, Depends, Header, Query, Response
 
 from api.capabilities import capabilities_payload
 from api.deps import ApiError, internal_guard
+from api.serialization import content_disposition
 from api.knowledge_routes import (
     assistant as assistant_service,
 )
 from api.knowledge_routes import (
     build_chat_response,
-    indexer,
     knowledge_repo,
 )
 from api.schemas import (
+    ChatAttachmentRegisterRequest,
+    ChatAttachmentTextRegisterRequest,
     ChatMessageRequest,
     CollectionCreate,
     ConversationCreate,
     EnqueueRequest,
     ExportRequest,
-    IndexRequest,
+    InternalBundleCreateRequest,
+    InternalCollectionDocumentRequest,
+    InternalConversationDocumentsUpdate,
 )
 from api.service import ConversionService, _split_cell_id
 from config import settings
@@ -35,10 +39,147 @@ from engine.ocr.engines import ocr_capability
 from jobqueue import get_queue
 from repositories.conversion_repository import ConversionRepository
 from storage import get_storage
+from bundles.models import _CONSOLIDATED_FORMATS, _ZIP_FORMATS
+from bundles.service import BundleError, BundleService
 from version import ENGINE_VERSION
 
 router = APIRouter(prefix="/internal/v1", tags=["internal"])
 repo = ConversionRepository()
+
+
+@router.post("/bundles", status_code=202, dependencies=[Depends(internal_guard)])
+def internal_create_bundle(
+    body: InternalBundleCreateRequest,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+) -> dict[str, Any]:
+    formats = [value.lower() for value in (body.formats or [])] if body.kind == "zip" else []
+    if body.kind == "zip":
+        invalid = [value for value in formats if value not in _ZIP_FORMATS]
+        if not formats or invalid:
+            raise ApiError(
+                400,
+                "INVALID_OPTION",
+                "Formatos inválidos para o pacote ZIP.",
+                details={"invalid": invalid, "allowed": sorted(_ZIP_FORMATS)},
+            )
+    elif body.consolidated_format not in _CONSOLIDATED_FORMATS:
+        raise ApiError(
+            400,
+            "INVALID_OPTION",
+            "consolidated_format deve ser 'xlsx' ou 'csv'.",
+            details={"allowed": sorted(_CONSOLIDATED_FORMATS)},
+        )
+    service = BundleService()
+    try:
+        bundle = service.create_authorized(
+            owner_id=body.owner_id,
+            kind=body.kind,
+            items=[item.model_dump() for item in body.items],
+            formats=formats,
+            consolidated_format=body.consolidated_format,
+            options=body.options,
+            batch_id=body.batch_id,
+            idempotency_key=idempotency_key,
+        )
+        if bundle["status"] == "queued":
+            bundle = service.enqueue(bundle["bundle_id"])
+        return bundle
+    except BundleError as error:
+        raise ApiError(error.status, error.code, error.message, details=error.details) from error
+    except RuntimeError as error:
+        raise ApiError(503, "QUEUE_UNAVAILABLE", str(error)) from error
+
+
+@router.get("/bundles", dependencies=[Depends(internal_guard)])
+def internal_list_bundles(
+    owner_id: str = Header(alias="x-owner-id"),
+    batch_id: str | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+) -> dict[str, Any]:
+    return BundleService().list(owner_id, batch_id=batch_id, limit=limit)
+
+
+@router.get("/bundles/{bundle_id}", dependencies=[Depends(internal_guard)])
+def internal_get_bundle(
+    bundle_id: str,
+    owner_id: str = Header(alias="x-owner-id"),
+) -> dict[str, Any]:
+    try:
+        return BundleService().get(owner_id, bundle_id)
+    except BundleError as error:
+        raise ApiError(error.status, error.code, error.message) from error
+
+
+@router.get("/bundles/{bundle_id}/download", dependencies=[Depends(internal_guard)])
+def internal_download_bundle(
+    bundle_id: str,
+    owner_id: str = Header(alias="x-owner-id"),
+):
+    service = BundleService()
+    try:
+        bundle = service.get(owner_id, bundle_id)
+    except BundleError as error:
+        raise ApiError(error.status, error.code, error.message) from error
+    if bundle["status"] != "ready" or not bundle.get("filename"):
+        raise ApiError(409, "NOT_READY", "O pacote ainda não está pronto.")
+    from models.db import BundleExportRow, get_session_factory
+
+    from sqlalchemy import select as _select
+
+    session = get_session_factory()()
+    try:
+        key = session.execute(
+            _select(BundleExportRow.storage_key).where(
+                BundleExportRow.bundle_id == bundle_id,
+                BundleExportRow.owner_id == owner_id,
+            )
+        ).scalar_one_or_none()
+    finally:
+        session.close()
+    if not key:
+        raise ApiError(404, "NOT_FOUND", "O pacote não está mais disponível.")
+    try:
+        stream = get_storage().open_read(str(key))
+    except Exception as exc:  # noqa: BLE001
+        raise ApiError(404, "NOT_FOUND", "O pacote não está mais disponível.") from exc
+    filename = str(bundle["filename"])
+    suffix = filename.lower().rsplit(".", 1)[-1] if "." in filename else ""
+    media = {
+        "zip": "application/zip",
+        "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "csv": "text/csv; charset=utf-8",
+    }.get(suffix, "application/octet-stream")
+    headers = {
+        "Content-Disposition": content_disposition(filename),
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+    }
+    if bundle.get("size_bytes") is not None:
+        headers["Content-Length"] = str(bundle["size_bytes"])
+    return StreamingResponse(_stream_bundle(stream), media_type=media, headers=headers)
+
+
+@router.delete("/bundles/{bundle_id}", status_code=204, dependencies=[Depends(internal_guard)])
+def internal_delete_bundle(
+    bundle_id: str,
+    owner_id: str = Header(alias="x-owner-id"),
+) -> Response:
+    from jobqueue import cancel_bundle
+
+    try:
+        cancel_bundle(bundle_id)
+        BundleService().delete(owner_id, bundle_id)
+    except BundleError as error:
+        raise ApiError(error.status, error.code, error.message) from error
+    return Response(status_code=204)
+
+
+def _stream_bundle(stream):
+    try:
+        while chunk := stream.read(1024 * 1024):
+            yield chunk
+    finally:
+        stream.close()
 
 
 @router.get("/health", include_in_schema=True)
@@ -75,6 +216,10 @@ def _has(module: str) -> bool:
 def enqueue(run_id: str, body: EnqueueRequest) -> dict[str, Any]:
     if body.run_id != run_id:
         raise ApiError(400, "RUN_MISMATCH", "O run_id do corpo não corresponde ao da rota.")
+    if body.origin == "chat_attachment" and any(value is None for value in (
+        body.owner_id, body.document_id, body.mime_type, body.size_bytes, body.sha256,
+    )):
+        raise ApiError(400, "INVALID_ATTACHMENT_METADATA", "Metadados do anexo incompletos para a execução.")
     repo.create_run(
         run_id=run_id,
         conversion_id=body.conversion_id,
@@ -88,6 +233,13 @@ def enqueue(run_id: str, body: EnqueueRequest) -> dict[str, Any]:
             "storage_key": body.storage_key,
             "filename": body.filename,
             "options": body.options,
+            "owner_id": body.owner_id,
+            "origin": body.origin,
+            "document_id": body.document_id,
+            "mime_type": body.mime_type,
+            "size_bytes": body.size_bytes,
+            "sha256": body.sha256,
+            "page_count": body.page_count,
         },
     )
     return {"run_id": run_id, "status": "queued", "queue": get_queue().name}
@@ -339,6 +491,19 @@ def _document_name_of(run_id: str) -> str | None:
     return repo.document_name_for_conversion(conversion_id)
 
 
+@router.get("/runs/{run_id}/fields", dependencies=[Depends(internal_guard)])
+def internal_fields_preview(
+    run_id: str,
+    layout: str = Query(default="wide"),
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=100, ge=1, le=500),
+) -> dict[str, Any]:
+    _assert_run_readable(run_id)
+    return _service.fields_preview_by_run(
+        run_id=run_id, layout=layout, offset=offset, limit=limit
+    )
+
+
 @router.get("/runs/{run_id}/exports", dependencies=[Depends(internal_guard)])
 def internal_exports(run_id: str) -> dict[str, Any]:
     _assert_run_readable(run_id)
@@ -426,43 +591,53 @@ def internal_delete_collection(
     return Response(status_code=204)
 
 
-@router.post(
-    "/knowledge/index-jobs", status_code=202, dependencies=[Depends(internal_guard)]
-)
-def internal_create_index_job(
-    body: IndexRequest, owner: str = Header(alias="x-owner-id")
-) -> dict[str, Any]:
-    return indexer.submit(owner_id=owner, request=body.model_dump())
-
-
-@router.post(
-    "/knowledge/authorized-index",
+@router.get(
+    "/knowledge/collections/{collection_id}/documents",
     dependencies=[Depends(internal_guard)],
 )
-def internal_authorized_index(body: dict[str, Any]) -> dict[str, Any]:
-    """Full-mode RAG entry: the gateway has ALREADY verified ownership and the
-    conversion → document/run links (Prisma). The engine indexes straight from
-    the authorized refs — it never resolves foreign conversion_ids here."""
-    owner_id = str(body.get("owner_id") or "").strip()
-    collection_id = str(body.get("collection_id") or "").strip()
-    conversion_id = str(body.get("conversion_id") or "").strip()
-    document_id = str(body.get("document_id") or "").strip()
-    run_id = str(body.get("run_id") or "").strip()
-    filename = body.get("filename")
-    if not (owner_id and collection_id and conversion_id and document_id):
-        raise ApiError(
-            400,
-            "INVALID_PAYLOAD",
-            "owner_id, collection_id, conversion_id e document_id são obrigatórios.",
+def internal_list_collection_documents(
+    collection_id: str, owner: str = Header(alias="x-owner-id")
+) -> dict[str, Any]:
+    try:
+        return {"items": knowledge_repo.list_documents(owner, collection_id)}
+    except LookupError as error:
+        raise ApiError(404, "NOT_FOUND", str(error)) from error
+
+
+@router.post(
+    "/knowledge/collections/{collection_id}/documents",
+    status_code=201,
+    dependencies=[Depends(internal_guard)],
+)
+def internal_add_collection_document(
+    collection_id: str,
+    body: InternalCollectionDocumentRequest,
+    owner: str = Header(alias="x-owner-id"),
+) -> dict[str, Any]:
+    try:
+        return knowledge_repo.add_member(
+            owner_id=owner,
+            collection_id=collection_id,
+            conversion_id=body.conversion_id,
+            run_id=body.run_id,
         )
-    return indexer.index_authorized(
-        owner_id=owner_id,
-        collection_id=collection_id,
-        conversion_id=conversion_id,
-        document_id=document_id,
-        run_id=run_id,
-        filename=filename,
-    )
+    except LookupError as error:
+        raise ApiError(404, "NOT_FOUND", str(error)) from error
+
+
+@router.delete(
+    "/knowledge/collections/{collection_id}/documents/{conversion_id}",
+    status_code=204,
+    dependencies=[Depends(internal_guard)],
+)
+def internal_remove_collection_document(
+    collection_id: str,
+    conversion_id: str,
+    owner: str = Header(alias="x-owner-id"),
+) -> Response:
+    if not knowledge_repo.remove_member(owner, collection_id, conversion_id):
+        raise ApiError(404, "NOT_FOUND", "Documento não encontrado na coleção.")
+    return Response(status_code=204)
 
 
 @router.post(
@@ -504,14 +679,6 @@ def internal_validate_import(body: dict[str, Any]) -> dict[str, Any]:
         return {"valid": True, "code": None, "source_id": record.source_id}
     finally:
         session.close()
-
-
-@router.get("/knowledge/index-jobs/{job_id}", dependencies=[Depends(internal_guard)])
-def internal_get_index_job(job_id: str, owner: str = Header(alias="x-owner-id")) -> dict[str, Any]:
-    job = knowledge_repo.get_job(owner, job_id)
-    if job is None:
-        raise ApiError(404, "NOT_FOUND", "Job não encontrado.")
-    return job
 
 
 @router.get("/models/status", dependencies=[Depends(internal_guard)])
@@ -566,11 +733,19 @@ def internal_model_digest(model: str, host: str = "127.0.0.1", port: int = 11434
 @router.get("/automation/status", dependencies=[Depends(internal_guard)])
 def internal_automation_status() -> dict[str, Any]:
     """Runtime flags for the desktop tray/diagnostics panel."""
+    from automation.repository import AutomationRepository
+    from models.db import get_session_factory
+    session = get_session_factory()()
+    try:
+        paused = AutomationRepository().is_paused(session)
+    finally:
+        session.close()
     return {
         "executor_enabled": bool(getattr(settings, "automation_executor_enabled", False)),
         "runtime_mode": settings.runtime_mode,
         "source_imports": bool(getattr(settings, "source_imports_enabled", True)),
         "spreadsheet_input": bool(getattr(settings, "spreadsheet_input_enabled", True)),
+        "paused": paused,
     }
 
 
@@ -585,7 +760,7 @@ def runtime_activity() -> dict[str, Any]:
     from sqlalchemy import func, select
 
     from automation.models import AutomationRunRow
-    from models.db import EngineJobRow, KnowledgeIndexJobRow, get_session_factory
+    from models.db import EngineJobRow, get_session_factory
     from sources.models import SourceImportRow
     from sources.types import IMPORT_TERMINAL_STATUSES
 
@@ -605,10 +780,6 @@ def runtime_activity() -> dict[str, Any]:
         active_imports = count(
             SourceImportRow, SourceImportRow.status.notin_(tuple(IMPORT_TERMINAL_STATUSES))
         )
-        indexing = count(
-            KnowledgeIndexJobRow,
-            KnowledgeIndexJobRow.status.notin_(("completed", "partial", "failed", "cancelled")),
-        )
     finally:
         session.close()
 
@@ -618,36 +789,35 @@ def runtime_activity() -> dict[str, Any]:
         "waiting_children": waiting_children,
         "automation_running": automation_running,
         "active_imports": active_imports,
-        "indexing": indexing,
     }
     return {**counts, "total": sum(counts.values())}
 
 
 @router.post("/automation/pause", dependencies=[Depends(internal_guard)])
 def internal_automation_pause(
-    x_owner_id: str | None = Header(default=None, alias="x-owner-id"),
 ) -> dict[str, Any]:
-    """Tray action: pause this owner's dispatches without deleting anything.
-
-    Scoped by owner: an engine shared by several tenants must never pause
-    everybody because one desktop asked.
-    """
-    from models.db import AutomationScheduleRow, get_session_factory
-    from sqlalchemy import update as _update
-
-    if not x_owner_id:
-        # Without an owner the update would match every tenant's schedules.
-        raise ApiError(400, "INVALID_PAYLOAD", "x-owner-id é obrigatório.")
+    """Pause all new calendar occurrences; active runs finish normally."""
+    from automation.repository import AutomationRepository
+    from models.db import get_session_factory
 
     session = get_session_factory()()
     try:
-        query = _update(AutomationScheduleRow).where(
-            AutomationScheduleRow.enabled.is_(True),
-            AutomationScheduleRow.owner_id == x_owner_id,
-        )
-        result = session.execute(query.values(enabled=False))
+        AutomationRepository().set_paused(session, True)
         session.commit()
-        return {"paused": int(result.rowcount or 0)}
+        return {"paused": True}
+    finally:
+        session.close()
+
+
+@router.post("/automation/resume", dependencies=[Depends(internal_guard)])
+def internal_automation_resume() -> dict[str, Any]:
+    from automation.repository import AutomationRepository
+    from models.db import get_session_factory
+    session = get_session_factory()()
+    try:
+        AutomationRepository().set_paused(session, False)
+        session.commit()
+        return {"paused": False}
     finally:
         session.close()
 
@@ -696,6 +866,86 @@ def internal_delete_conversation(
     return Response(status_code=204)
 
 
+@router.get(
+    "/chat/conversations/{conversation_id}/attachments",
+    dependencies=[Depends(internal_guard)],
+)
+def internal_list_chat_attachments(
+    conversation_id: str, owner: str = Header(alias="x-owner-id")
+) -> dict[str, Any]:
+    from assistant.attachments import AssistantAttachmentService
+
+    return {"items": AssistantAttachmentService().list(owner, conversation_id)}
+
+
+@router.delete(
+    "/chat/conversations/{conversation_id}/attachments/{attachment_id}",
+    status_code=204,
+    dependencies=[Depends(internal_guard)],
+)
+def internal_remove_chat_attachment(
+    conversation_id: str,
+    attachment_id: str,
+    owner: str = Header(alias="x-owner-id"),
+) -> Response:
+    from assistant.attachments import AssistantAttachmentService
+
+    if not AssistantAttachmentService().remove(owner, conversation_id, attachment_id):
+        raise ApiError(404, "NOT_FOUND", "Anexo não encontrado.")
+    return Response(status_code=204)
+
+
+@router.post(
+    "/chat/conversations/{conversation_id}/attachments/{attachment_id}/retry",
+    dependencies=[Depends(internal_guard)],
+)
+def internal_retry_chat_attachment(
+    conversation_id: str,
+    attachment_id: str,
+    owner: str = Header(alias="x-owner-id"),
+) -> dict[str, Any]:
+    from assistant.attachments import AssistantAttachmentService
+
+    return AssistantAttachmentService().retry(owner, conversation_id, attachment_id)
+
+
+@router.get(
+    "/chat/conversations/{conversation_id}/documents",
+    dependencies=[Depends(internal_guard)],
+)
+def internal_get_conversation_documents(
+    conversation_id: str, owner: str = Header(alias="x-owner-id")
+) -> dict[str, Any]:
+    if assistant_service.get_conversation(owner, conversation_id) is None:
+        raise ApiError(404, "NOT_FOUND", "Conversa não encontrada.")
+    return {"items": knowledge_repo.conversation_documents(owner, conversation_id)}
+
+
+@router.put(
+    "/chat/conversations/{conversation_id}/documents",
+    dependencies=[Depends(internal_guard)],
+)
+def internal_put_conversation_documents(
+    conversation_id: str,
+    body: InternalConversationDocumentsUpdate,
+    owner: str = Header(alias="x-owner-id"),
+) -> dict[str, Any]:
+    if assistant_service.get_conversation(owner, conversation_id) is None:
+        raise ApiError(404, "NOT_FOUND", "Conversa não encontrada.")
+    expected_runs = {item.conversion_id: item.run_id for item in body.documents}
+    try:
+        items = knowledge_repo.set_conversation_documents(
+            owner_id=owner,
+            conversation_id=conversation_id,
+            conversion_ids=list(expected_runs),
+            collection_ids=[],
+            expected_runs=expected_runs,
+        )
+    except LookupError as error:
+        raise ApiError(404, "NOT_FOUND", str(error)) from error
+    return {"items": items}
+
+
 @router.post(
     "/chat/conversations/{conversation_id}/messages",
     dependencies=[Depends(internal_guard)],
@@ -708,6 +958,47 @@ def internal_chat(
     return build_chat_response(
         owner_id=owner, conversation_id=conversation_id, body=body
     )
+
+
+@router.post(
+    "/chat/conversations/{conversation_id}/attachments/register",
+    dependencies=[Depends(internal_guard)],
+)
+def internal_register_chat_attachment(
+    conversation_id: str,
+    body: ChatAttachmentRegisterRequest,
+):
+    from assistant.attachments import AssistantAttachmentService
+
+    return AssistantAttachmentService().register_conversion(
+        owner_id=body.owner_id,
+        conversation_id=conversation_id,
+        conversion_id=body.conversion_id,
+        run_id=body.run_id,
+        metadata=(
+            body.model_dump(exclude={"owner_id", "conversion_id", "run_id"}, exclude_none=True)
+            if body.origin is not None or body.document_id is not None
+            else None
+        ),
+    )
+
+
+@router.post(
+    "/chat/conversations/{conversation_id}/attachments/text",
+    dependencies=[Depends(internal_guard)],
+)
+def internal_register_chat_text_attachment(
+    conversation_id: str,
+    body: ChatAttachmentTextRegisterRequest,
+):
+    from assistant.attachments import AssistantAttachmentService
+
+    items = AssistantAttachmentService().upload(
+        owner_id=body.owner_id,
+        conversation_id=conversation_id,
+        files=[(body.filename, body.text.encode("utf-8"))],
+    )
+    return items[0]
 
 
 __all__ = ["router"]

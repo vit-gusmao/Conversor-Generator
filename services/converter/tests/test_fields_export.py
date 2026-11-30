@@ -120,6 +120,38 @@ def test_repeated_label_gets_numbered_column():
     assert "Nome" in headers and "Nome (contato)" in headers
 
 
+def test_duplicate_label_in_one_record_gets_second_value_column():
+    from exports.fields_table import wide_table
+
+    fields = [
+        dict(_sample_fields()[0], record_id="rec_1", record_order=0, value="José"),
+        dict(_sample_fields()[0], record_id="rec_1", record_order=0, value="Maria"),
+    ]
+
+    headers, rows = wide_table(fields)
+
+    assert headers == ["Nome", "Nome (2)"]
+    assert rows == [["José", "Maria"]]
+
+
+def test_xlsx_uses_confident_normalized_numeric_value_and_format():
+    fields = [
+        {
+            **_sample_fields()[0],
+            "value": "R$ 1.234,50",
+            "value_type": "money",
+            "normalized_value": "1.234,50",
+            "number_format": '"R$" #,##0.00',
+        }
+    ]
+
+    result = export_fields_xlsx(fields, [])
+    cell = _read_sheet(result.data, "Campos")["A2"]
+
+    assert cell.value == 1234.5
+    assert cell.number_format == '"R$" #,##0.00'
+
+
 def test_formula_value_is_neutralized():
     fields = [dict(_sample_fields()[0], value="=SOMA(A1:A2)")]
     result = export_fields_xlsx(fields, [])

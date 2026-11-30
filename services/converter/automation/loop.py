@@ -100,7 +100,6 @@ class AutomationLoop:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._last_cleanup = None
-        self._jobs = None
 
     # ------------------------------------------------------------------ life
     def start(self) -> None:
@@ -159,20 +158,7 @@ class AutomationLoop:
             # renews the lease while a long advance blocks this thread.
             with _LeaseKeeper(self.scheduler, lease.run_id, lease.fence):
                 self.executor.advance(lease.run_id, fence=lease.fence)
-        index_jobs = self._dispatch_index_jobs(now)
-        return {"created": created, "claimed": claimed, "index_jobs": index_jobs}
-
-    def _dispatch_index_jobs(self, now: datetime) -> int:
-        """Execute index jobs left queued, or leased by a dead worker, by a crash."""
-        from knowledge.job_runner import KnowledgeJobRunner
-
-        try:
-            if self._jobs is None:
-                self._jobs = KnowledgeJobRunner()
-            return self._jobs.run_pending(worker_id=self.worker_id, now=now)
-        except Exception:  # noqa: BLE001 - index dispatch must not stop the calendar
-            logger.exception("index job dispatch failed")
-            return 0
+        return {"created": created, "claimed": claimed}
 
     def _maybe_cleanup(self, now: datetime) -> None:
         """Retention runs at most once a day; never touches artifacts."""
@@ -220,15 +206,9 @@ class AutomationLoop:
             session.commit()
         finally:
             session.close()
-        try:
-            from knowledge.job_runner import KnowledgeJobRunner
-
-            jobs = len(KnowledgeJobRunner().recover())
-        except Exception:  # noqa: BLE001
-            jobs = 0
-        if recovered or jobs:
-            logger.info("automation recovery: %s occurrences, %s index jobs", recovered, jobs)
-        return {"occurrences": recovered, "index_jobs": jobs}
+        if recovered:
+            logger.info("automation recovery: %s occurrences", recovered)
+        return {"occurrences": recovered}
 
 
 def _run_model():

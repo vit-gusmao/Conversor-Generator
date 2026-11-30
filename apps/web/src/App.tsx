@@ -3,6 +3,7 @@ import {
   createBrowserRouter,
 } from 'react-router-dom';
 import { AppShell } from '@/components/layout/app-shell';
+import { FeatureGate } from '@/components/layout/feature-gate';
 import { RouteError } from '@/components/layout/route-error';
 import { lazyWithReload } from '@/lib/lazy-with-reload';
 import { HomePage } from '@/pages/home-page';
@@ -32,6 +33,9 @@ const AssistantPage = lazyWithReload(() =>
 const BatchPage = lazyWithReload(() =>
   import('@/pages/batch-page').then((module) => ({ default: module.BatchPage })),
 );
+const BatchesPage = lazyWithReload(() =>
+  import('@/pages/batches-page').then((module) => ({ default: module.BatchesPage })),
+);
 const SourcesPage = lazyWithReload(() =>
   import('@/pages/sources-page').then((module) => ({ default: module.SourcesPage })),
 );
@@ -41,6 +45,9 @@ const SourceDetailPage = lazyWithReload(() =>
 const SchedulesPage = lazyWithReload(() =>
   import('@/pages/schedules-page').then((module) => ({ default: module.SchedulesPage })),
 );
+const AutomationsPage = lazyWithReload(() =>
+  import('@/pages/automations-page').then((module) => ({ default: module.AutomationsPage })),
+);
 const ScheduleDetailPage = lazyWithReload(() =>
   import('@/pages/schedule-detail-page').then((module) => ({ default: module.ScheduleDetailPage })),
 );
@@ -49,6 +56,9 @@ const ScheduleFormPage = lazyWithReload(() =>
 );
 const ScheduleRunPage = lazyWithReload(() =>
   import('@/pages/schedule-run-page').then((module) => ({ default: module.ScheduleRunPage })),
+);
+const AutomationWizardPage = lazyWithReload(() =>
+  import('@/pages/automation-wizard-page').then((module) => ({ default: module.AutomationWizardPage })),
 );
 const LocalModelsPage = lazyWithReload(() =>
   import('@/pages/local-models-page').then((module) => ({ default: module.LocalModelsPage })),
@@ -65,15 +75,21 @@ const childRoutes = [
   { path: 'conversions/:id/result', element: <ResultPage /> },
   { path: 'conversions/:id/audit', element: <AuditPage /> },
   { path: 'batches/:id', element: <BatchPage /> },
-  { path: 'sources', element: <SourcesPage /> },
-  { path: 'sources/:id', element: <SourceDetailPage /> },
-  { path: 'schedules', element: <SchedulesPage /> },
-  { path: 'schedules/new', element: <ScheduleFormPage /> },
-  { path: 'schedules/:id', element: <ScheduleDetailPage /> },
-  { path: 'schedules/:id/edit', element: <ScheduleFormPage /> },
-  { path: 'schedule-runs/:id', element: <ScheduleRunPage /> },
+  { path: 'batches', element: <BatchesPage /> },
+  { path: 'sources', element: <FeatureGate feature="source_imports" label="Fontes"><SourcesPage /></FeatureGate> },
+  { path: 'sources/:id', element: <FeatureGate feature="source_imports" label="Fontes"><SourceDetailPage /></FeatureGate> },
+  { path: 'schedules', element: <FeatureGate feature="automation_executor" label="Automações"><SchedulesPage /></FeatureGate> },
+  { path: 'automations', element: <FeatureGate feature="automation_executor" label="Automações"><AutomationsPage /></FeatureGate> },
+  { path: 'automations/new', element: <FeatureGate feature="automation_executor" label="Automações"><AutomationWizardPage /></FeatureGate> },
+  { path: 'automations/:id', element: <FeatureGate feature="automation_executor" label="Automações"><ScheduleDetailPage /></FeatureGate> },
+  { path: 'automations/:id/edit', element: <FeatureGate feature="automation_executor" label="Automações"><ScheduleFormPage /></FeatureGate> },
+  { path: 'automation-runs/:id', element: <FeatureGate feature="automation_executor" label="Automações"><ScheduleRunPage /></FeatureGate> },
+  { path: 'schedules/new', element: <FeatureGate feature="automation_executor" label="Automações"><ScheduleFormPage /></FeatureGate> },
+  { path: 'schedules/:id', element: <FeatureGate feature="automation_executor" label="Automações"><ScheduleDetailPage /></FeatureGate> },
+  { path: 'schedules/:id/edit', element: <FeatureGate feature="automation_executor" label="Automações"><ScheduleFormPage /></FeatureGate> },
+  { path: 'schedule-runs/:id', element: <FeatureGate feature="automation_executor" label="Automações"><ScheduleRunPage /></FeatureGate> },
   { path: 'history', element: <HistoryPage /> },
-  { path: 'assistant', element: <AssistantPage /> },
+  { path: 'assistant', element: <FeatureGate feature="assistant" label="Assistente"><AssistantPage /></FeatureGate> },
   { path: 'settings', element: <SettingsPage /> },
   { path: 'settings/local-models', element: <LocalModelsPage /> },
   { path: '*', element: <NotFoundPage /> },

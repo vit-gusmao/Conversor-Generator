@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -17,6 +17,15 @@ class EnqueueRequest(BaseModel):
     storage_key: str
     filename: str = "documento.pdf"
     options: dict[str, Any] = Field(default_factory=dict)
+    # Owner/document identity comes from the authenticated Nest outbox, not the
+    # public upload request. Optional for non-Nest internal engine clients.
+    owner_id: str | None = Field(default=None, min_length=1, max_length=64)
+    origin: Literal["chat_attachment", "upload", "batch", "automation", "source_import"] | None = None
+    document_id: str | None = Field(default=None, min_length=1, max_length=64)
+    mime_type: str | None = Field(default=None, min_length=1, max_length=128)
+    size_bytes: int | None = Field(default=None, gt=0)
+    sha256: str | None = Field(default=None, min_length=64, max_length=64)
+    page_count: int | None = Field(default=None, ge=1)
 
 
 class CancelRequest(BaseModel):
@@ -72,10 +81,45 @@ class ConversionOptionsV2(BaseModel):
     model_config = {"extra": "forbid"}
 
     schema_version: int = 2
-    target_formats: list[str] = Field(default_factory=lambda: ["xlsx", "txt", "csv"])
+    target_formats: list[str] = Field(
+        default_factory=lambda: ["xlsx", "txt", "csv", "fields_xlsx", "fields_csv"]
+    )
     ocr: OcrOptions = Field(default_factory=OcrOptions)
     text: TextOptions = Field(default_factory=TextOptions)
     csv: CsvOptions = Field(default_factory=CsvOptions)
+
+
+class BundleCreateRequest(BaseModel):
+    """Plano 03/D1: pedido de pacote (ZIP ou consolidado)."""
+
+    model_config = {"extra": "forbid"}
+
+    conversion_ids: list[str] = Field(default_factory=list, max_length=1000)
+    batch_id: str | None = None
+    kind: str
+    formats: list[str] | None = None
+    consolidated_format: str | None = None
+    options: dict[str, Any] = Field(default_factory=dict)
+
+
+class InternalBundleItem(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    conversion_id: str = Field(min_length=1, max_length=64)
+    run_id: str = Field(min_length=1, max_length=64)
+    display_name: str = Field(min_length=1, max_length=512)
+
+
+class InternalBundleCreateRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    owner_id: str = Field(min_length=1, max_length=64)
+    batch_id: str | None = Field(default=None, max_length=64)
+    kind: Literal["zip", "consolidated"]
+    formats: list[str] | None = Field(default=None, max_length=6)
+    consolidated_format: Literal["xlsx", "csv"] = "xlsx"
+    options: dict[str, Any] = Field(default_factory=dict)
+    items: list[InternalBundleItem] = Field(min_length=1, max_length=1000)
 
 
 class ExportRequest(BaseModel):
@@ -121,6 +165,63 @@ class ChatMessageRequest(BaseModel):
     run_id: str | None = None
     request_id: str | None = Field(default=None, max_length=64)
     top_k: int = Field(default=8, ge=1, le=20)
+    attachment_ids: list[str] = Field(default_factory=list, max_length=10)
+
+
+class ChatAttachmentRegisterRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    owner_id: str = Field(min_length=1, max_length=64)
+    conversion_id: str = Field(min_length=1, max_length=64)
+    run_id: str = Field(min_length=1, max_length=64)
+    # Sent only by the authenticated Nest gateway after it verifies these
+    # values against its owner-scoped Prisma conversion/document rows.
+    origin: Literal["chat_attachment"] | None = None
+    document_id: str | None = Field(default=None, min_length=1, max_length=64)
+    filename: str | None = Field(default=None, min_length=1, max_length=512)
+    mime_type: str | None = Field(default=None, min_length=1, max_length=128)
+    size_bytes: int | None = Field(default=None, gt=0)
+    sha256: str | None = Field(default=None, min_length=64, max_length=64)
+    storage_key: str | None = Field(default=None, min_length=1, max_length=512)
+    page_count: int | None = Field(default=None, ge=1)
+
+
+class ChatAttachmentTextRegisterRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    owner_id: str = Field(min_length=1, max_length=64)
+    filename: str = Field(min_length=1, max_length=512)
+    text: str = Field(max_length=52_428_800)
+
+
+class ConversationDocumentsUpdate(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    conversion_ids: list[str] = Field(default_factory=list)
+    collection_ids: list[str] = Field(default_factory=list)
+
+
+class CollectionDocumentRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    conversion_id: str = Field(min_length=1, max_length=64)
+
+
+class InternalDocumentLink(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    conversion_id: str = Field(min_length=1, max_length=64)
+    run_id: str = Field(min_length=1, max_length=64)
+
+
+class InternalConversationDocumentsUpdate(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    documents: list[InternalDocumentLink] = Field(default_factory=list, max_length=500)
+
+
+class InternalCollectionDocumentRequest(InternalDocumentLink):
+    pass
 
 
 __all__ = [
@@ -133,10 +234,18 @@ __all__ = [
     "TextOptions",
     "CsvOptions",
     "ExportRequest",
+    "BundleCreateRequest",
     "CollectionCreate",
     "IndexRequest",
     "ConversationCreate",
     "ChatMessageRequest",
+    "ChatAttachmentRegisterRequest",
+    "ChatAttachmentTextRegisterRequest",
+    "ConversationDocumentsUpdate",
+    "CollectionDocumentRequest",
+    "InternalDocumentLink",
+    "InternalConversationDocumentsUpdate",
+    "InternalCollectionDocumentRequest",
 ]
 
 # --------------------------------------------------------------------------- #
@@ -148,6 +257,10 @@ class CreateBatchRequest(BaseModel):
     model_config = {"extra": "forbid"}
 
     client_batch_key: str = Field(min_length=1, max_length=128)
+    name: str | None = Field(default=None, max_length=200)
+    #: Plano 03/D9-D10: opções do lote (consolidado + autosselamento).
+    options: dict[str, Any] = Field(default_factory=dict)
+    auto_seal: bool = True
 
 
 class RegisterBatchItemRequest(BaseModel):
@@ -170,4 +283,12 @@ class BatchRetryRequest(BaseModel):
     model_config = {"extra": "forbid"}
 
     scope: str = "conversion"
+
+
+class UpdateBatchRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    name: str | None = Field(default=None, max_length=200)
+    options: dict[str, Any] | None = None
+    auto_seal: bool | None = None
 

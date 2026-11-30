@@ -55,6 +55,20 @@ def test_dash_range_is_not_a_pair():
     assert split_label_value(line) == []
 
 
+def test_long_uppercase_document_heading_before_dash_is_not_a_field():
+    words = [
+        _token("RESPONSABILIDADE", 0),
+        _token("RECIBO", 105),
+        _token("E", 150),
+        _token("TERMO", 165),
+        _token("DE", 205),
+        _token("RESPONSABILIDADE", 230),
+        _token("-", 340),
+        _token("EPI'S", 350),
+    ]
+    assert split_label_value(_line(*words)) == []
+
+
 def test_dotted_leader_positive():
     line = _line(
         _token("Nome", 0),
@@ -113,6 +127,12 @@ def test_unknown_label_has_no_boost():
     line = _line(_token("Zxqvw Trlmp:", 0), _token("valor", 100))
     segment = split_label_value(line)[0]
     assert "known_label" not in segment.reason_codes
+
+
+def test_short_ocr_garbage_is_not_a_label_but_epi_labels_are():
+    assert not is_label_like("il,.")
+    assert is_label_like("RE")
+    assert is_label_like("CA")
 
 
 # -- pipeline-level fixtures ------------------------------------------------- #

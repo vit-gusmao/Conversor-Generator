@@ -1,9 +1,9 @@
 {
   "items": [
     {
-      "event_id": "conv_17acd5a248b748178a0612b18e62f65e:1",
-      "conversion_id": "conv_17acd5a248b748178a0612b18e62f65e",
-      "run_id": "run_892fbd3dfee44886a80c6cfc27d0c280",
+      "event_id": "conv_af3d4b8dbd48456497dda55c825b7ab4:1",
+      "conversion_id": "conv_af3d4b8dbd48456497dda55c825b7ab4",
+      "run_id": "run_23a1d29d4c3441c691770fbbfb5e776e",
       "sequence": 1,
       "type": "status",
       "status": "queued",
@@ -14,12 +14,12 @@
       "payload": {
         "attempt": 1
       },
-      "at": "2026-11-29T21:34:13.663683"
+      "at": "2026-11-30T02:44:59.501654"
     },
     {
-      "event_id": "conv_17acd5a248b748178a0612b18e62f65e:2",
-      "conversion_id": "conv_17acd5a248b748178a0612b18e62f65e",
-      "run_id": "run_892fbd3dfee44886a80c6cfc27d0c280",
+      "event_id": "conv_af3d4b8dbd48456497dda55c825b7ab4:2",
+      "conversion_id": "conv_af3d4b8dbd48456497dda55c825b7ab4",
+      "run_id": "run_23a1d29d4c3441c691770fbbfb5e776e",
       "sequence": 2,
       "type": "stage",
       "status": "validating",
@@ -28,12 +28,12 @@
       "progress_indeterminate": false,
       "message": "Validando o arquivo recebido",
       "payload": {},
-      "at": "2026-11-29T21:34:13.708831"
+      "at": "2026-11-30T02:45:00.316883"
     },
     {
-      "event_id": "conv_17acd5a248b748178a0612b18e62f65e:3",
-      "conversion_id": "conv_17acd5a248b748178a0612b18e62f65e",
-      "run_id": "run_892fbd3dfee44886a80c6cfc27d0c280",
+      "event_id": "conv_af3d4b8dbd48456497dda55c825b7ab4:3",
+      "conversion_id": "conv_af3d4b8dbd48456497dda55c825b7ab4",
+      "run_id": "run_23a1d29d4c3441c691770fbbfb5e776e",
       "sequence": 3,
       "type": "stage",
       "status": "validating",
@@ -42,12 +42,12 @@
       "progress_indeterminate": false,
       "message": "Validando assinatura, estrutura e permissões",
       "payload": {},
-      "at": "2026-11-29T21:34:13.725431"
+      "at": "2026-11-30T02:45:00.331892"
     },
     {
-      "event_id": "conv_17acd5a248b748178a0612b18e62f65e:4",
-      "conversion_id": "conv_17acd5a248b748178a0612b18e62f65e",
-      "run_id": "run_892fbd3dfee44886a80c6cfc27d0c280",
+      "event_id": "conv_af3d4b8dbd48456497dda55c825b7ab4:4",
+      "conversion_id": "conv_af3d4b8dbd48456497dda55c825b7ab4",
+      "run_id": "run_23a1d29d4c3441c691770fbbfb5e776e",
       "sequence": 4,
       "type": "stage",
       "status": "validating",
@@ -56,12 +56,12 @@
       "progress_indeterminate": false,
       "message": "PDF validado (1 páginas)",
       "payload": {},
-      "at": "2026-11-29T21:34:13.742224"
+      "at": "2026-11-30T02:45:00.348062"
     },
     {
-      "event_id": "conv_17acd5a248b748178a0612b18e62f65e:5",
-      "conversion_id": "conv_17acd5a248b748178a0612b18e62f65e",
-      "run_id": "run_892fbd3dfee44886a80c6cfc27d0c280",
+      "event_id": "conv_af3d4b8dbd48456497dda55c825b7ab4:5",
+      "conversion_id": "conv_af3d4b8dbd48456497dda55c825b7ab4",
+      "run_id": "run_23a1d29d4c3441c691770fbbfb5e776e",
       "sequence": 5,
       "type": "stage",
       "status": "inspecting",
@@ -70,12 +70,12 @@
       "progress_indeterminate": false,
       "message": "Inspecionando estrutura das páginas",
       "payload": {},
-      "at": "2026-11-29T21:34:13.758697"
+      "at": "2026-11-30T02:45:00.363225"
     },
     {
-      "event_id": "conv_17acd5a248b748178a0612b18e62f65e:6",
-      "conversion_id": "conv_17acd5a248b748178a0612b18e62f65e",
-      "run_id": "run_892fbd3dfee44886a80c6cfc27d0c280",
+      "event_id": "conv_af3d4b8dbd48456497dda55c825b7ab4:6",
+      "conversion_id": "conv_af3d4b8dbd48456497dda55c825b7ab4",
+      "run_id": "run_23a1d29d4c3441c691770fbbfb5e776e",
       "sequence": 6,
       "type": "stage",
       "status": "inspecting",
@@ -84,12 +84,12 @@
       "progress_indeterminate": false,
       "message": "Abrindo o documento e inspecionando páginas",
       "payload": {},
-      "at": "2026-11-29T21:34:13.773721"
+      "at": "2026-11-30T02:45:00.378197"
     },
     {
-      "event_id": "conv_17acd5a248b748178a0612b18e62f65e:7",
-      "conversion_id": "conv_17acd5a248b748178a0612b18e62f65e",
-      "run_id": "run_892fbd3dfee44886a80c6cfc27d0c280",
+      "event_id": "conv_af3d4b8dbd48456497dda55c825b7ab4:7",
+      "conversion_id": "conv_af3d4b8dbd48456497dda55c825b7ab4",
+      "run_id": "run_23a1d29d4c3441c691770fbbfb5e776e",
       "sequence": 7,
       "type": "stage",
       "status": "extracting",
@@ -98,27 +98,41 @@
       "progress_indeterminate": false,
       "message": "Extraindo texto de 1 página(s)",
       "payload": {},
-      "at": "2026-11-29T21:34:13.848267"
+      "at": "2026-11-30T02:45:00.554663"
     },
     {
-      "event_id": "conv_17acd5a248b748178a0612b18e62f65e:8",
-      "conversion_id": "conv_17acd5a248b748178a0612b18e62f65e",
-      "run_id": "run_892fbd3dfee44886a80c6cfc27d0c280",
+      "event_id": "conv_af3d4b8dbd48456497dda55c825b7ab4:8",
+      "conversion_id": "conv_af3d4b8dbd48456497dda55c825b7ab4",
+      "run_id": "run_23a1d29d4c3441c691770fbbfb5e776e",
       "sequence": 8,
+      "type": "stage",
+      "status": "extracting",
+      "stage": "extract",
+      "progress": 0.13,
+      "progress_indeterminate": false,
+      "message": "ocr_region:Página 1 · região 1/1",
+      "payload": {},
+      "at": "2026-11-30T02:45:01.015888"
+    },
+    {
+      "event_id": "conv_af3d4b8dbd48456497dda55c825b7ab4:9",
+      "conversion_id": "conv_af3d4b8dbd48456497dda55c825b7ab4",
+      "run_id": "run_23a1d29d4c3441c691770fbbfb5e776e",
+      "sequence": 9,
       "type": "stage",
       "status": "extracting",
       "stage": "extract",
       "progress": 0.4,
       "progress_indeterminate": false,
-      "message": "Página 1/1 extraída (native)",
+      "message": "Página 1/1 extraída (mixed)",
       "payload": {},
-      "at": "2026-11-29T21:34:13.896185"
+      "at": "2026-11-30T02:45:01.605114"
     },
     {
-      "event_id": "conv_17acd5a248b748178a0612b18e62f65e:9",
-      "conversion_id": "conv_17acd5a248b748178a0612b18e62f65e",
-      "run_id": "run_892fbd3dfee44886a80c6cfc27d0c280",
-      "sequence": 9,
+      "event_id": "conv_af3d4b8dbd48456497dda55c825b7ab4:10",
+      "conversion_id": "conv_af3d4b8dbd48456497dda55c825b7ab4",
+      "run_id": "run_23a1d29d4c3441c691770fbbfb5e776e",
+      "sequence": 10,
       "type": "stage",
       "status": "structuring",
       "stage": "structure",
@@ -126,27 +140,27 @@
       "progress_indeterminate": false,
       "message": "Identificando campos, registros e regiões",
       "payload": {},
-      "at": "2026-11-29T21:34:13.912545"
+      "at": "2026-11-30T02:45:01.620434"
     },
     {
-      "event_id": "conv_17acd5a248b748178a0612b18e62f65e:10",
-      "conversion_id": "conv_17acd5a248b748178a0612b18e62f65e",
-      "run_id": "run_892fbd3dfee44886a80c6cfc27d0c280",
-      "sequence": 10,
+      "event_id": "conv_af3d4b8dbd48456497dda55c825b7ab4:11",
+      "conversion_id": "conv_af3d4b8dbd48456497dda55c825b7ab4",
+      "run_id": "run_23a1d29d4c3441c691770fbbfb5e776e",
+      "sequence": 11,
       "type": "stage",
       "status": "structuring",
       "stage": "structure",
       "progress": 0.6,
       "progress_indeterminate": false,
-      "message": "Estruturas da página 1 resolvidas (4 campos, 1 registros)",
+      "message": "Estruturas da página 1 resolvidas (7 campos, 2 registros)",
       "payload": {},
-      "at": "2026-11-29T21:34:13.930410"
+      "at": "2026-11-30T02:45:01.635934"
     },
     {
-      "event_id": "conv_17acd5a248b748178a0612b18e62f65e:11",
-      "conversion_id": "conv_17acd5a248b748178a0612b18e62f65e",
-      "run_id": "run_892fbd3dfee44886a80c6cfc27d0c280",
-      "sequence": 11,
+      "event_id": "conv_af3d4b8dbd48456497dda55c825b7ab4:12",
+      "conversion_id": "conv_af3d4b8dbd48456497dda55c825b7ab4",
+      "run_id": "run_23a1d29d4c3441c691770fbbfb5e776e",
+      "sequence": 12,
       "type": "stage",
       "status": "normalizing",
       "stage": "normalize",
@@ -154,13 +168,13 @@
       "progress_indeterminate": false,
       "message": "Detectando locale, deduplicando e unificando tabelas",
       "payload": {},
-      "at": "2026-11-29T21:34:13.946890"
+      "at": "2026-11-30T02:45:01.650266"
     },
     {
-      "event_id": "conv_17acd5a248b748178a0612b18e62f65e:12",
-      "conversion_id": "conv_17acd5a248b748178a0612b18e62f65e",
-      "run_id": "run_892fbd3dfee44886a80c6cfc27d0c280",
-      "sequence": 12,
+      "event_id": "conv_af3d4b8dbd48456497dda55c825b7ab4:13",
+      "conversion_id": "conv_af3d4b8dbd48456497dda55c825b7ab4",
+      "run_id": "run_23a1d29d4c3441c691770fbbfb5e776e",
+      "sequence": 13,
       "type": "stage",
       "status": "normalizing",
       "stage": "normalize",
@@ -168,13 +182,13 @@
       "progress_indeterminate": false,
       "message": "Valores e estruturas normalizados",
       "payload": {},
-      "at": "2026-11-29T21:34:13.963639"
+      "at": "2026-11-30T02:45:01.664584"
     },
     {
-      "event_id": "conv_17acd5a248b748178a0612b18e62f65e:13",
-      "conversion_id": "conv_17acd5a248b748178a0612b18e62f65e",
-      "run_id": "run_892fbd3dfee44886a80c6cfc27d0c280",
-      "sequence": 13,
+      "event_id": "conv_af3d4b8dbd48456497dda55c825b7ab4:14",
+      "conversion_id": "conv_af3d4b8dbd48456497dda55c825b7ab4",
+      "run_id": "run_23a1d29d4c3441c691770fbbfb5e776e",
+      "sequence": 14,
       "type": "stage",
       "status": "reconciling",
       "stage": "reconcile",
@@ -182,27 +196,27 @@
       "progress_indeterminate": false,
       "message": "Montando a estrutura unificada do workbook",
       "payload": {},
-      "at": "2026-11-29T21:34:13.983850"
+      "at": "2026-11-30T02:45:01.679099"
     },
     {
-      "event_id": "conv_17acd5a248b748178a0612b18e62f65e:14",
-      "conversion_id": "conv_17acd5a248b748178a0612b18e62f65e",
-      "run_id": "run_892fbd3dfee44886a80c6cfc27d0c280",
-      "sequence": 14,
+      "event_id": "conv_af3d4b8dbd48456497dda55c825b7ab4:15",
+      "conversion_id": "conv_af3d4b8dbd48456497dda55c825b7ab4",
+      "run_id": "run_23a1d29d4c3441c691770fbbfb5e776e",
+      "sequence": 15,
       "type": "stage",
       "status": "reconciling",
       "stage": "reconcile",
       "progress": 0.78,
       "progress_indeterminate": false,
-      "message": "4 aba(s) planejada(s)",
+      "message": "5 aba(s) planejada(s)",
       "payload": {},
-      "at": "2026-11-29T21:34:14.001516"
+      "at": "2026-11-30T02:45:01.697780"
     },
     {
-      "event_id": "conv_17acd5a248b748178a0612b18e62f65e:15",
-      "conversion_id": "conv_17acd5a248b748178a0612b18e62f65e",
-      "run_id": "run_892fbd3dfee44886a80c6cfc27d0c280",
-      "sequence": 15,
+      "event_id": "conv_af3d4b8dbd48456497dda55c825b7ab4:16",
+      "conversion_id": "conv_af3d4b8dbd48456497dda55c825b7ab4",
+      "run_id": "run_23a1d29d4c3441c691770fbbfb5e776e",
+      "sequence": 16,
       "type": "stage",
       "status": "generating",
       "stage": "generate",
@@ -210,13 +224,13 @@
       "progress_indeterminate": false,
       "message": "Gerando o arquivo Excel",
       "payload": {},
-      "at": "2026-11-29T21:34:14.022731"
+      "at": "2026-11-30T02:45:01.712194"
     },
     {
-      "event_id": "conv_17acd5a248b748178a0612b18e62f65e:16",
-      "conversion_id": "conv_17acd5a248b748178a0612b18e62f65e",
-      "run_id": "run_892fbd3dfee44886a80c6cfc27d0c280",
-      "sequence": 16,
+      "event_id": "conv_af3d4b8dbd48456497dda55c825b7ab4:17",
+      "conversion_id": "conv_af3d4b8dbd48456497dda55c825b7ab4",
+      "run_id": "run_23a1d29d4c3441c691770fbbfb5e776e",
+      "sequence": 17,
       "type": "stage",
       "status": "generating",
       "stage": "generate",
@@ -224,13 +238,13 @@
       "progress_indeterminate": false,
       "message": "Escrevendo células tipadas",
       "payload": {},
-      "at": "2026-11-29T21:34:14.040603"
+      "at": "2026-11-30T02:45:01.726516"
     },
     {
-      "event_id": "conv_17acd5a248b748178a0612b18e62f65e:17",
-      "conversion_id": "conv_17acd5a248b748178a0612b18e62f65e",
-      "run_id": "run_892fbd3dfee44886a80c6cfc27d0c280",
-      "sequence": 17,
+      "event_id": "conv_af3d4b8dbd48456497dda55c825b7ab4:18",
+      "conversion_id": "conv_af3d4b8dbd48456497dda55c825b7ab4",
+      "run_id": "run_23a1d29d4c3441c691770fbbfb5e776e",
+      "sequence": 18,
       "type": "stage",
       "status": "generating",
       "stage": "generate",
@@ -238,13 +252,13 @@
       "progress_indeterminate": false,
       "message": "Arquivo Excel gerado",
       "payload": {},
-      "at": "2026-11-29T21:34:14.074971"
+      "at": "2026-11-30T02:45:01.754498"
     },
     {
-      "event_id": "conv_17acd5a248b748178a0612b18e62f65e:18",
-      "conversion_id": "conv_17acd5a248b748178a0612b18e62f65e",
-      "run_id": "run_892fbd3dfee44886a80c6cfc27d0c280",
-      "sequence": 18,
+      "event_id": "conv_af3d4b8dbd48456497dda55c825b7ab4:19",
+      "conversion_id": "conv_af3d4b8dbd48456497dda55c825b7ab4",
+      "run_id": "run_23a1d29d4c3441c691770fbbfb5e776e",
+      "sequence": 19,
       "type": "stage",
       "status": "auditing",
       "stage": "audit",
@@ -252,13 +266,13 @@
       "progress_indeterminate": false,
       "message": "Auditando o arquivo gerado",
       "payload": {},
-      "at": "2026-11-29T21:34:14.091935"
+      "at": "2026-11-30T02:45:01.769033"
     },
     {
-      "event_id": "conv_17acd5a248b748178a0612b18e62f65e:19",
-      "conversion_id": "conv_17acd5a248b748178a0612b18e62f65e",
-      "run_id": "run_892fbd3dfee44886a80c6cfc27d0c280",
-      "sequence": 19,
+      "event_id": "conv_af3d4b8dbd48456497dda55c825b7ab4:20",
+      "conversion_id": "conv_af3d4b8dbd48456497dda55c825b7ab4",
+      "run_id": "run_23a1d29d4c3441c691770fbbfb5e776e",
+      "sequence": 20,
       "type": "stage",
       "status": "auditing",
       "stage": "audit",
@@ -266,13 +280,13 @@
       "progress_indeterminate": false,
       "message": "Auditoria final concluída",
       "payload": {},
-      "at": "2026-11-29T21:34:14.115872"
+      "at": "2026-11-30T02:45:01.804545"
     },
     {
-      "event_id": "conv_17acd5a248b748178a0612b18e62f65e:20",
-      "conversion_id": "conv_17acd5a248b748178a0612b18e62f65e",
-      "run_id": "run_892fbd3dfee44886a80c6cfc27d0c280",
-      "sequence": 20,
+      "event_id": "conv_af3d4b8dbd48456497dda55c825b7ab4:21",
+      "conversion_id": "conv_af3d4b8dbd48456497dda55c825b7ab4",
+      "run_id": "run_23a1d29d4c3441c691770fbbfb5e776e",
+      "sequence": 21,
       "type": "completed",
       "status": "completed",
       "stage": "done",
@@ -287,29 +301,31 @@
           "pages_failed": 0,
           "pages_unrecognized": 0,
           "tables": 1,
-          "fields": 38,
-          "records": 1,
-          "sheets": 4,
-          "cells": 38,
-          "text_blocks": 7,
-          "blocks_assigned": 3,
-          "blocks_preserved": 4,
+          "fields": 37,
+          "records": 2,
+          "sheets": 5,
+          "cells": 36,
+          "text_blocks": 1,
+          "blocks_assigned": 0,
+          "blocks_preserved": 1,
           "blocks_unclassified": 0,
-          "ocr_regions": 0,
+          "ocr_regions": 188,
           "ocr_pages": 0,
           "warnings": 0,
           "errors": 0,
-          "duration_ms": 422,
+          "duration_ms": 1503,
           "coverage_percent": 100.0,
           "publication_status": "approved",
           "exports": [
             "txt",
-            "csv"
+            "csv",
+            "fields_xlsx",
+            "fields_csv"
           ]
         }
       },
-      "at": "2026-11-29T21:34:14.258972"
+      "at": "2026-11-30T02:45:01.943152"
     }
   ],
-  "total": 20
+  "total": 21
 }

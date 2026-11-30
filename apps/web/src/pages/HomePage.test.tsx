@@ -182,7 +182,10 @@ beforeEach(() => {
   vi.mocked(getPlatformSettings).mockResolvedValue(settings);
   vi.mocked(createAnonymousSession).mockResolvedValue(session);
   vi.mocked(getCapabilities).mockResolvedValue({
-    inputs: [],
+    inputs: [
+      { type: 'application/pdf', formats: ['PDF'], outputs: ['xlsx', 'txt', 'csv'], multipage: true, available: true },
+      { type: 'spreadsheet', formats: ['XLSX', 'CSV'], outputs: ['xlsx', 'txt', 'csv'], multipage: false, available: true },
+    ],
     outputs: [
       { format: 'xlsx', mime_type: '', extension: '.xlsx', description: 'Planilha', available: true },
       { format: 'txt', mime_type: '', extension: '.txt', description: 'Texto', available: true },
@@ -190,6 +193,7 @@ beforeEach(() => {
     ],
     ocr: { available: true },
     limits: { max_bytes: 10 * 1024 * 1024, max_pages: 500 },
+    features: { source_imports: true, spreadsheet_input: true, automation_executor: true, desktop_host: false, runtime_mode: 'standalone' },
   });
   vi.mocked(listConversions).mockResolvedValue({ items: [], total: 0, page: 1, page_size: 5 });
 
@@ -313,6 +317,44 @@ describe('HomePage', () => {
     const registration = vi.mocked(registerItem).mock.calls[0];
     expect(registration?.[0]).toBe('batch-1');
     expect(registration?.[1]?.filename).toBe('a.pdf');
-    expect(registration?.[1]?.options?.target_formats).toEqual(['xlsx', 'txt', 'csv']);
+    expect(registration?.[1]?.options?.target_formats).toEqual(['xlsx', 'txt', 'csv', 'fields_xlsx', 'fields_csv']);
+  });
+
+  it('applies conversion options to files already queued', async () => {
+    const user = userEvent.setup();
+    renderHome();
+    await user.click(screen.getByRole('button', { name: /opções de conversão/i }));
+    await user.click(screen.getByLabelText(/texto \(\.txt\)/i));
+    await user.upload(screen.getByLabelText('Selecionar PDF ou imagem'), [pdf('a.pdf')]);
+    expect(await screen.findByText('a.pdf')).toBeInTheDocument();
+    expect(useUploadQueue.getState().items[0]?.options.target_formats).not.toContain('txt');
+  });
+
+  it('does not navigate when all transfers fail and retries the selected file for real', async () => {
+    const user = userEvent.setup();
+    vi.mocked(createBatch).mockResolvedValue(makeBatchSummary());
+    vi.mocked(registerItem)
+      .mockRejectedValueOnce(new Error('Falha temporária'))
+      .mockResolvedValue({
+        item: makeBatchItem(), upload_id: 'upload-1', part_size: 8 * 1024 * 1024,
+        next_part: 0, replayed: false,
+      });
+    vi.mocked(putPart).mockResolvedValue({
+      upload_id: 'upload-1', part_number: 0, size: 8, sha256: 'a'.repeat(64),
+      received_bytes: 8, parts_received: 1, next_part: 1, replayed: false,
+    });
+    vi.mocked(completeUpload).mockResolvedValue({
+      upload_id: 'upload-1', item_id: 'item-1', conversion_id: 'conv-1',
+      status: 'queued', message: '', replayed: false,
+    });
+    renderHome();
+    await user.upload(screen.getByLabelText('Selecionar PDF ou imagem'), [pdf('a.pdf')]);
+    await user.click(screen.getByRole('button', { name: /Enviar arquivos/i }));
+    expect(await screen.findByText(/todos os arquivos falharam/i)).toBeInTheDocument();
+    expect(screen.queryByText('Página do lote')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /tentar novamente a\.pdf/i }));
+    expect(await screen.findByText('Página do lote')).toBeInTheDocument();
+    expect(registerItem).toHaveBeenCalledTimes(2);
   });
 });

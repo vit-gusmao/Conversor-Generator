@@ -8,7 +8,7 @@ ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     LOG_JSON=1
 
-# Tesseract is the default OCR engine; OpenCV runtime libs for preprocessing.
+# Tesseract is retained for legacy adapters; OpenCV runtime libs support image preprocessing.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         tesseract-ocr \

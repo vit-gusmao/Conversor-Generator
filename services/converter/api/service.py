@@ -209,7 +209,11 @@ def _normalize_options(
 
     # Images have no spreadsheet writer, so the default must already be TXT
     # (an explicit XLSX/CSV is still an error below).
-    default_targets = ["txt"] if kind == "image" else settings.target_formats()
+    default_targets = (
+        ["txt"]
+        if kind == "image"
+        else settings.target_formats()
+    )
     target = raw.get("target_formats") or default_targets
     if isinstance(target, str):
         target = [item.strip() for item in target.split(",") if item.strip()]
@@ -427,6 +431,7 @@ class ConversionService:
         owner_id: str,
         idempotency_key: str | None = None,
         options: dict[str, Any] | None = None,
+        origin: str = "upload",
     ) -> dict[str, Any]:
         if not data:
             raise ApiError(400, "INVALID_FILE", "O arquivo enviado está vazio.")
@@ -482,6 +487,7 @@ class ConversionService:
             normalized=normalized,
             page_count=pages,
             idempotency_key=idempotency_key,
+            origin=origin,
         )
 
     def create_from_stored(
@@ -496,6 +502,7 @@ class ConversionService:
         normalized: dict[str, Any],
         page_count: int | None = None,
         idempotency_key: str | None = None,
+        origin: str = "upload",
     ) -> dict[str, Any]:
         """Creates the conversion for an object that is already in storage.
 
@@ -532,6 +539,7 @@ class ConversionService:
                 stage="receive",
                 active_run_id=None,
                 options_json=normalized,
+                origin=origin,
             )
             session.add(document)
             session.flush()
@@ -687,6 +695,7 @@ class ConversionService:
         owner_id: str,
         status: str | None = None,
         q: str | None = None,
+        origin: str | None = None,
         page: int = 1,
         page_size: int = 20,
     ) -> dict[str, Any]:
@@ -702,13 +711,17 @@ class ConversionService:
             )
             if status:
                 query = query.where(PublicConversionRow.status == status)
+            if origin and origin != "all":
+                query = query.where(PublicConversionRow.origin == origin)
+            elif not origin:
+                query = query.where(PublicConversionRow.origin != "chat_attachment")
             if q:
                 query = query.where(PublicDocumentRow.filename.ilike(f"%{q}%"))
             total = session.execute(
                 select(func.count()).select_from(query.subquery())
             ).scalar() or 0
             rows = session.execute(
-                query.order_by(PublicConversionRow.created_at.desc())
+                query.order_by(PublicConversionRow.created_at.desc(), PublicConversionRow.id.desc())
                 .offset(max(0, (page - 1) * page_size))
                 .limit(page_size)
             ).all()
@@ -722,6 +735,7 @@ class ConversionService:
                         "progress": conversion.progress,
                         "quality": conversion.quality,
                         "filename": document.filename,
+                        "origin": conversion.origin,
                         "page_count": document.page_count,
                         "size_bytes": document.size_bytes,
                         "tables": stats.get("tables"),
@@ -731,6 +745,44 @@ class ConversionService:
                     }
                 )
             return {"items": items, "total": total, "page": page, "page_size": page_size}
+        finally:
+            session.close()
+
+    def list_ids(
+        self,
+        *,
+        owner_id: str,
+        status: str | None = None,
+        q: str | None = None,
+        origin: str | None = None,
+        limit: int = 1000,
+    ) -> dict[str, Any]:
+        """Return a bounded, owner-scoped id set for history bulk actions."""
+        maximum = min(max(int(limit), 1), 1000)
+        session = get_session_factory()()
+        try:
+            query = (
+                select(PublicConversionRow.id)
+                .join(PublicDocumentRow, PublicConversionRow.document_id == PublicDocumentRow.id)
+                .where(
+                    PublicConversionRow.owner_id == owner_id,
+                    PublicConversionRow.deleted_at.is_(None),
+                )
+            )
+            if status:
+                query = query.where(PublicConversionRow.status == status)
+            if origin and origin != "all":
+                query = query.where(PublicConversionRow.origin == origin)
+            elif not origin:
+                query = query.where(PublicConversionRow.origin != "chat_attachment")
+            if q:
+                query = query.where(PublicDocumentRow.filename.ilike(f"%{q}%"))
+            total = session.execute(select(func.count()).select_from(query.subquery())).scalar() or 0
+            ids = session.execute(
+                query.order_by(PublicConversionRow.created_at.desc(), PublicConversionRow.id.desc())
+                .limit(maximum)
+            ).scalars().all()
+            return {"ids": list(ids), "total": total, "truncated": total > len(ids)}
         finally:
             session.close()
 
@@ -854,6 +906,63 @@ class ConversionService:
         return data, f"{name}.xlsx", media
 
     # ------------------------------------------------------------------ #
+    # Fields preview (P2-T7): the spreadsheet table without downloading.
+    def fields_preview(
+        self,
+        *,
+        owner_id: str,
+        conversion_id: str,
+        layout: str = "wide",
+        offset: int = 0,
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        from exports.fields_table import long_table, wide_table
+
+        layout = (layout or "wide").lower()
+        if layout not in {"wide", "long"}:
+            raise ApiError(400, "INVALID_OPTION", "layout deve ser 'wide' ou 'long'.")
+        run_id = self._active_run(owner_id, conversion_id, require_terminal=True)
+        fields = self.repo.fields_for_run(run_id)
+        if layout == "long":
+            headers, rows = long_table(fields)
+        else:
+            headers, rows = wide_table(fields)
+        window = rows[offset : offset + limit]
+        return {
+            "layout": layout,
+            "headers": headers,
+            "rows": window,
+            "total_rows": len(rows),
+            "total_fields": len(fields),
+            "offset": offset,
+            "limit": limit,
+        }
+
+    def fields_preview_by_run(
+        self, *, run_id: str, layout: str = "wide", offset: int = 0, limit: int = 100
+    ) -> dict[str, Any]:
+        """Same payload as `fields_preview`, by run id (gateway parity)."""
+        from exports.fields_table import long_table, wide_table
+
+        layout = (layout or "wide").lower()
+        if layout not in {"wide", "long"}:
+            raise ApiError(400, "INVALID_OPTION", "layout deve ser 'wide' ou 'long'.")
+        fields = self.repo.fields_for_run(run_id)
+        if layout == "long":
+            headers, rows = long_table(fields)
+        else:
+            headers, rows = wide_table(fields)
+        window = rows[offset : offset + limit]
+        return {
+            "layout": layout,
+            "headers": headers,
+            "rows": window,
+            "total_rows": len(rows),
+            "total_fields": len(fields),
+            "offset": offset,
+            "limit": limit,
+        }
+
     # Exports (TXT/CSV)
     # ------------------------------------------------------------------ #
     def exports(self, *, owner_id: str, conversion_id: str) -> dict[str, Any]:

@@ -6,6 +6,7 @@ import type {
   BatchSummary,
   CursorPage,
   CreateBatchRequest,
+  CursorPage as _CursorPage,
   RegisterBatchItemRequest,
   RegisterBatchItemResponse,
   SealBatchResponse,
@@ -26,6 +27,14 @@ export interface RetryBatchItemResponse {
   next_part?: number | null;
   replayed?: boolean;
   message?: string;
+}
+
+export async function listBatches(params: { cursor?: string | null; limit?: number } = {}): Promise<_CursorPage<BatchSummary>> {
+  return apiFetch<_CursorPage<BatchSummary>>('/batches', { query: params });
+}
+
+export async function updateBatch(batchId: string, patch: Partial<Pick<CreateBatchRequest, 'name' | 'options' | 'auto_seal'>>): Promise<BatchSummary> {
+  return apiFetch<BatchSummary>(batchPath(batchId), { method: 'PATCH', json: patch });
 }
 
 function batchPath(batchId: string): string {

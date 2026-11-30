@@ -31,6 +31,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     create_engine,
+    text,
 )
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
@@ -55,7 +56,7 @@ class Run(Base):
 
     id = Column(String(64), primary_key=True)
     conversion_id = Column(String(64), nullable=False, index=True)
-    attempt = Column(Integer, nullable=False, default=1)
+    attempt = Column(Integer, nullable=False, default=1, server_default="1")
     status = Column(String(32), nullable=False, default="received", index=True)
     stage = Column(String(32), nullable=False, default="receive")
     progress = Column(Float, nullable=False, default=0.0)
@@ -396,6 +397,50 @@ class ExportArtifactRow(Base):
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
 
 
+class BundleExportRow(Base):
+    """A downloadable package: multi-document ZIP or a consolidated sheet."""
+
+    __tablename__ = "bundle_exports"
+
+    id = Column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True)
+    bundle_id = Column(String(64), nullable=False, unique=True)
+    owner_id = Column(String(64), nullable=False, index=True)
+    batch_id = Column(String(64), nullable=True, index=True)
+    kind = Column(String(16), nullable=False)
+    formats_json = Column(JSON, nullable=False, default=list)
+    consolidated_format = Column(String(16), nullable=True)
+    options_json = Column(JSON, nullable=False, default=dict)
+    items_json = Column(JSON, nullable=False, default=list)
+    status = Column(String(16), nullable=False, default="queued", index=True)
+    progress = Column(Float, nullable=False, default=0.0)
+    storage_key = Column(String(512), nullable=True)
+    filename = Column(String(255), nullable=True)
+    mime_type = Column(String(128), nullable=True)
+    sha256 = Column(String(64), nullable=True)
+    size_bytes = Column(BigInteger().with_variant(Integer, "sqlite"), nullable=True)
+    included_count = Column(Integer, nullable=False, default=0)
+    skipped_json = Column(JSON, nullable=False, default=list)
+    error_code = Column(String(64), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    started_at = Column(DateTime(timezone=True), nullable=True)
+    finished_at = Column(DateTime(timezone=True), nullable=True)
+    expires_at = Column(DateTime(timezone=True), nullable=True)
+    idempotency_key = Column(String(64), nullable=True)
+    #: SHA-256 of the canonical create request; NULL means a legacy key whose
+    #: original body cannot be reconstructed safely for replay comparison.
+    request_fingerprint = Column(String(64), nullable=True)
+    __table_args__ = (
+        UniqueConstraint("owner_id", "idempotency_key", name="uq_bundle_idempotency"),
+        Index(
+            "uq_bundle_active_per_owner",
+            "owner_id",
+            unique=True,
+            sqlite_where=text("status IN ('queued', 'running')"),
+            postgresql_where=text("status IN ('queued', 'running')"),
+        ),
+    )
+
+
 # --------------------------------------------------------------------------- #
 # Knowledge base (RAG) and assistant
 # --------------------------------------------------------------------------- #
@@ -414,56 +459,75 @@ class KnowledgeCollectionRow(Base):
     deleted_at = Column(DateTime(timezone=True), nullable=True)
 
 
-class KnowledgeChunkRow(Base):
-    __tablename__ = "knowledge_chunks"
-
-    id = Column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True)
-    chunk_id = Column(String(96), nullable=False, unique=True, index=True)
-    owner_id = Column(String(64), nullable=False, index=True)
-    collection_id = Column(String(64), nullable=False, index=True)
-    document_id = Column(String(64), nullable=False)
-    run_id = Column(String(64), nullable=True)
-    revision_id = Column(String(64), nullable=True)
-    page_number = Column(Integer, nullable=True)
-    block_id = Column(String(96), nullable=True)
-    chunk_index = Column(Integer, nullable=False, default=0)
-    text = Column(Text, nullable=False)
-    offset_start = Column(Integer, nullable=False, default=0)
-    offset_end = Column(Integer, nullable=False, default=0)
-    token_count = Column(Integer, nullable=False, default=0)
-    chunk_hash = Column(String(64), nullable=False)
-    parser_version = Column(String(32), nullable=False, default="ir-v1")
-    chunker_version = Column(String(32), nullable=False, default="chunker-v1")
-    embedding_model = Column(String(96), nullable=True)
-    embedding_json = Column(JSON, nullable=True)
-    metadata_json = Column(JSON, nullable=False, default=dict)
-    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
-    deleted_at = Column(DateTime(timezone=True), nullable=True)
-
+class CollectionDocumentRow(Base):
+    """A complete conversion stored in a named document collection."""
+    __tablename__ = "collection_documents"
     __table_args__ = (
-        UniqueConstraint("owner_id", "collection_id", "chunk_id", name="uq_chunk_scope"),
+        Index("ix_collection_documents_owner_collection", "owner_id", "collection_id"),
+        Index("uq_collection_documents_active_conversion", "collection_id", "conversion_id", unique=True,
+              sqlite_where=text("removed_at IS NULL"), postgresql_where=text("removed_at IS NULL")),
     )
-
-
-class KnowledgeIndexJobRow(Base):
-    __tablename__ = "knowledge_index_jobs"
-
     id = Column(String(64), primary_key=True)
+    collection_id = Column(String(64), ForeignKey("knowledge_collections.id", ondelete="CASCADE"), nullable=False)
     owner_id = Column(String(64), nullable=False, index=True)
-    collection_id = Column(String(64), nullable=True)
-    status = Column(String(24), nullable=False, default="queued", index=True)
-    source_json = Column(JSON, nullable=False, default=dict)
-    stats_json = Column(JSON, nullable=True)
+    conversion_id = Column(String(64), nullable=False)
+    run_id = Column(String(64), nullable=False)
+    document_id = Column(String(64), nullable=False)
+    source_id = Column(String(64), nullable=True)
+    relative_path = Column(String(1024), nullable=True)
+    generation = Column(Integer, nullable=False, default=1)
+    added_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    removed_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class ChatAttachmentRow(Base):
+    __tablename__ = "chat_attachments"
+    __table_args__ = (Index("ix_chat_attachments_sha", "conversation_id", "sha256"),)
+    id = Column(String(64), primary_key=True)
+    conversation_id = Column(String(64), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False, index=True)
+    owner_id = Column(String(64), nullable=False, index=True)
+    message_request_id = Column(String(64), nullable=True)
+    filename = Column(String(512), nullable=False)
+    mime_type = Column(String(128), nullable=False)
+    size_bytes = Column(BigInteger().with_variant(Integer, "sqlite"), nullable=False)
+    sha256 = Column(String(64), nullable=False)
+    kind = Column(String(16), nullable=False)
+    storage_key = Column(String(512), nullable=False)
+    conversion_id = Column(String(64), nullable=True)
+    status = Column(String(16), nullable=False, default="uploading")
     error_code = Column(String(64), nullable=True)
-    error_message = Column(Text, nullable=True)
-    #: Lease/fence (WP-C1-T8): a claim bumps ``fence`` and sets the lease; a
-    #: stale worker's writes are rejected by fence mismatch.
-    attempt = Column(Integer, nullable=False, default=0, server_default="0")
-    fence = Column(Integer, nullable=False, default=0, server_default="0")
-    lease_owner = Column(String(64), nullable=True)
-    lease_expires_at = Column(DateTime(timezone=True), nullable=True)
+    text_storage_key = Column(String(512), nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
     updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
+    removed_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class ConversationDocumentRow(Base):
+    __tablename__ = "conversation_documents"
+    __table_args__ = (
+        Index("ix_conversation_documents_conversation_removed", "conversation_id", "removed_at"),
+        Index("ix_conversation_documents_owner", "owner_id"),
+    )
+    id = Column(String(64), primary_key=True)
+    conversation_id = Column(String(64), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False)
+    owner_id = Column(String(64), nullable=False)
+    conversion_id = Column(String(64), nullable=True)
+    run_id = Column(String(64), nullable=True)
+    document_id = Column(String(64), nullable=True)
+    attachment_id = Column(String(64), ForeignKey("chat_attachments.id", ondelete="CASCADE"), nullable=True)
+    source = Column(String(16), nullable=False)
+    collection_id = Column(String(64), nullable=True)
+    label = Column(String(512), nullable=False, default="")
+    added_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    removed_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class AssistantMapCacheRow(Base):
+    __tablename__ = "assistant_map_cache"
+    key = Column(String(64), primary_key=True)
+    conversation_id = Column(String(64), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False, index=True)
+    payload_json = Column(JSON, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
 
 
 class ConversationRow(Base):
@@ -476,6 +540,7 @@ class ConversationRow(Base):
     document_id = Column(String(64), nullable=True)
     run_id = Column(String(64), nullable=True)
     model = Column(String(96), nullable=True)
+    token_ratio = Column(Float, nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
     updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
     deleted_at = Column(DateTime(timezone=True), nullable=True)
@@ -483,12 +548,23 @@ class ConversationRow(Base):
 
 class ChatMessageRow(Base):
     __tablename__ = "chat_messages"
+    __table_args__ = (
+        Index(
+            "uq_chat_messages_user_request",
+            "conversation_id",
+            "request_id",
+            unique=True,
+            sqlite_where=text("role = 'user' AND request_id IS NOT NULL"),
+            postgresql_where=text("role = 'user' AND request_id IS NOT NULL"),
+        ),
+    )
 
     id = Column(String(64), primary_key=True)
     conversation_id = Column(
         String(64), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False, index=True
     )
     request_id = Column(String(64), nullable=True, index=True)
+    request_payload_hash = Column(String(64), nullable=True)
     role = Column(String(16), nullable=False)  # user | assistant | system
     content = Column(Text, nullable=False, default="")
     citations_json = Column(JSON, nullable=False, default=list)
@@ -496,6 +572,32 @@ class ChatMessageRow(Base):
     status = Column(String(24), nullable=False, default="completed")
     error_code = Column(String(64), nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class AssistantRequestClaimRow(Base):
+    """Database-backed serialization state for one idempotent chat request."""
+
+    __tablename__ = "assistant_request_claims"
+    __table_args__ = (
+        UniqueConstraint(
+            "owner_id", "conversation_id", "request_id",
+            name="uq_assistant_request_claim_identity",
+        ),
+        Index("ix_assistant_request_claim_status", "status"),
+    )
+
+    id = Column(String(64), primary_key=True)
+    owner_id = Column(String(64), nullable=False)
+    conversation_id = Column(
+        String(64), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False
+    )
+    request_id = Column(String(64), nullable=False)
+    request_payload_hash = Column(String(64), nullable=True)
+    status = Column(String(24), nullable=False, default="processing")
+    attempt = Column(Integer, nullable=False, default=1)
+    lease_until = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
 
 
 class CoverageRowModel(Base):
@@ -586,6 +688,7 @@ class PublicConversionRow(Base):
     progress = Column(Float, nullable=False, default=0.0)
     stage = Column(String(32), nullable=False, default="receive")
     active_run_id = Column(String(64), nullable=True)
+    origin = Column(String(32), nullable=False, default="upload", server_default="upload")
     options_json = Column(JSON, nullable=False, default=dict)
     error_code = Column(String(64), nullable=True)
     error_message = Column(Text, nullable=True)
@@ -686,8 +789,10 @@ class EngineJobRow(Base):
         UniqueConstraint("run_id", "unit_key", name="uq_engine_job_run_unit"),
         Index("ix_engine_jobs_state_available", "state", "available_at", "lease_until"),
         Index("ix_engine_jobs_run", "run_id"),
+        Index("ix_engine_jobs_type_state", "job_type", "state"),
     )
 
+    job_type = Column(String(24), nullable=False, default="conversion", server_default="conversion")
     id = Column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True)
     run_id = Column(
         String(64),
@@ -727,10 +832,14 @@ class PublicBatchRow(Base):
     id = Column(String(64), primary_key=True)
     owner_id = Column(String(64), nullable=False)
     client_batch_key = Column(String(128), nullable=False)
+    name = Column(String(200), nullable=True)
     status = Column(String(32), nullable=False, default="accepting")
     #: Optimistic-concurrency version, bumped on every state change.
     version = Column(Integer, nullable=False, default=1)
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    options_json = Column(JSON, nullable=True)
+    auto_seal = Column(Boolean, nullable=False, default=False)
+    last_item_at = Column(DateTime(timezone=True), nullable=True)
     updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
     sealed_at = Column(DateTime(timezone=True), nullable=True)
     cancel_requested_at = Column(DateTime(timezone=True), nullable=True)
@@ -862,6 +971,7 @@ from automation.models import (  # noqa: E402
     AutomationEventRow,
     AutomationRunRow,
     AutomationScheduleRow,
+    AutomationSettingsRow,
 )
 from sources.models import (  # noqa: E402
     FileSourceRow,
@@ -1080,6 +1190,11 @@ __all__ = [
     "SourceImportItemRow",
     "SourceFileVersionRow",
     "SourceKnowledgeHeadRow",
+    "CollectionDocumentRow",
+    "ConversationDocumentRow",
+    "ChatAttachmentRow",
+    "AssistantMapCacheRow",
+    "AssistantRequestClaimRow",
     "AutomationScheduleRow",
     "AutomationRunRow",
     "AutomationEventRow",

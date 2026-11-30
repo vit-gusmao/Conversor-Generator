@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Bot, Cpu, ScanEye, ShieldCheck, Upload } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -12,12 +12,14 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { PageHeader } from '@/components/layout/page-header';
-import { EmptyBlock } from '@/components/layout/states';
+import { Alert } from '@/components/ui/alert';
 import { useEnsureSession } from '@/hooks/use-session';
 import { desktopBridge, pickModelResource } from '@/lib/platform';
 import { isDeprecatedOcrModel } from '@/lib/model-tags';
 import { explainError } from '@/lib/errors';
 import { toast } from '@/stores/ui';
+import { getModelStatus, type ModelStatus } from '@/services/assistant';
+import { getCapabilities, type Capabilities } from '@/services/conversions';
 
 interface Diagnostics {
   runtime_detected?: boolean;
@@ -103,12 +105,18 @@ export function LocalModelsPage() {
   const [ggufTag, setGgufTag] = useState(DEFAULT_GGUF_TAG);
   const [importProgress, setImportProgress] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
+  const [profileReadState, setProfileReadState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [profileReadError, setProfileReadError] = useState<string | null>(null);
+  const [browserStatus, setBrowserStatus] = useState<ModelStatus | null>(null);
+  const [browserCapabilities, setBrowserCapabilities] = useState<Capabilities | null>(null);
+  const [browserStatusError, setBrowserStatusError] = useState<string | null>(null);
 
-  useEffect(() => {
+  const readProfile = useCallback(async () => {
     if (!bridge) return;
-    void bridge
-      .readRuntimeProfile()
-      .then((profile) => {
+    setProfileReadState('loading');
+    setProfileReadError(null);
+    try {
+      const profile = await bridge.readRuntimeProfile();
         setVersion(Number(profile.version ?? 1));
         setOllamaPathConfigured(Boolean(profile.ollama_path_configured));
         setModelsDirConfigured(Boolean(profile.models_dir_configured));
@@ -122,9 +130,32 @@ export function LocalModelsPage() {
             model: String(profile.assistant_model ?? current.assistant.model),
           },
         }));
-      })
-      .catch(() => undefined);
+      setProfileReadState('ready');
+    } catch (error) {
+      setProfileReadState('error');
+      setProfileReadError(explainError(error));
+    }
   }, [bridge]);
+
+  useEffect(() => {
+    void readProfile();
+  }, [readProfile]);
+
+  const readBrowserStatus = useCallback(async () => {
+    if (bridge) return;
+    setBrowserStatusError(null);
+    try {
+      const [status, capabilities] = await Promise.all([getModelStatus(), getCapabilities()]);
+      setBrowserStatus(status);
+      setBrowserCapabilities(capabilities);
+    } catch (error) {
+      setBrowserStatusError(explainError(error));
+    }
+  }, [bridge]);
+
+  useEffect(() => {
+    void readBrowserStatus();
+  }, [readBrowserStatus]);
 
   useEffect(() => {
     if (!bridge?.onGgufProgress) return;
@@ -139,10 +170,42 @@ export function LocalModelsPage() {
           description="Escolha os modelos locais de OCR e do assistente."
           backTo={{ to: '/settings', label: 'Configurações' }}
         />
-        <EmptyBlock
-          title="Disponível no aplicativo desktop"
-          description="A seleção de caminhos e o gerenciamento dos processos locais exigem o aplicativo Windows. No site, o operador configura o runtime; esta página apenas informa."
-        />
+        {browserStatusError ? (
+          <Alert variant="error" title="Não foi possível consultar os modelos">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <span>{browserStatusError}</span>
+              <Button variant="secondary" onClick={() => void readBrowserStatus()}>Tentar novamente</Button>
+            </div>
+          </Alert>
+        ) : null}
+        <Card>
+          <Alert variant="info" title="Disponível no aplicativo desktop" className="m-4 mb-0">
+            A seleção de caminhos e o gerenciamento dos processos locais exigem o aplicativo Windows. No site, o operador configura o runtime; esta página apenas informa.
+          </Alert>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2"><Cpu className="size-4" aria-hidden="true" /> Runtime publicado pela API</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3 text-sm">
+            <p className="text-muted">O site pode consultar a disponibilidade efetiva dos modelos, mas não instala nem altera configurações do host.</p>
+            {browserStatus ? (
+              <dl className="grid gap-2 sm:grid-cols-2">
+                <div><dt className="text-muted">Runtime</dt><dd>{browserStatus.available ? `Disponível (${browserStatus.provider})` : 'Indisponível'}</dd></div>
+                <div><dt className="text-muted">Modelo do assistente</dt><dd>{browserStatus.available ? browserCapabilities?.assistant?.model || browserStatus.model || 'Não publicado' : 'Indisponível'}</dd></div>
+                <div><dt className="text-muted">OCR</dt><dd>{browserCapabilities?.ocr?.selected || 'Não publicado'}</dd></div>
+                <div><dt className="text-muted">Modelos instalados</dt><dd>{browserStatus.available ? (browserStatus.installed_models?.join(', ') || 'Nenhum informado') : 'Não consultável'}</dd></div>
+              </dl>
+            ) : <p role="status" className="text-muted">Consultando estado publicado…</p>}
+            <p className="text-xs text-muted-2">O estado do modelo de layout não é publicado pela API.</p>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader><CardTitle>Instalação local</CardTitle></CardHeader>
+          <CardContent className="space-y-2 text-sm">
+            <p>Para disponibilizar o modelo do assistente no runtime local, execute no host:</p>
+            <code className="block rounded-lg bg-surface-2 p-3 font-mono">ollama pull {browserCapabilities?.assistant?.model || 'qwen3.5:9b-q4_K_M'}</code>
+            <p className="text-muted">A instalação depende do Ollama e do espaço disponível no host.</p>
+          </CardContent>
+        </Card>
       </div>
     );
   }
@@ -168,6 +231,7 @@ export function LocalModelsPage() {
   };
 
   const apply = async (force: boolean) => {
+    if (profileReadState !== 'ready') return;
     setBusy(true);
     try {
       const result = (await bridge.applyRuntimeProfile(
@@ -242,6 +306,16 @@ export function LocalModelsPage() {
         actions={<Badge variant="muted">perfil v{version ?? '—'}</Badge>}
       />
 
+      {profileReadState === 'loading' ? <p role="status" className="text-sm text-muted">Lendo o perfil local…</p> : null}
+      {profileReadState === 'error' ? (
+        <Alert variant="error" title="Não foi possível ler o perfil local">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <span>{profileReadError}</span>
+            <Button variant="secondary" onClick={() => void readProfile()}>Tentar novamente</Button>
+          </div>
+        </Alert>
+      ) : null}
+
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
@@ -279,8 +353,12 @@ export function LocalModelsPage() {
               <Button
                 variant="outline"
                 onClick={async () => {
-                  const selection = await pickModelResource('ollama_executable');
-                  if (selection) setPathEdits({ ...pathEdits, ollama_path: selection.path });
+                  try {
+                    const selection = await pickModelResource('ollama_executable');
+                    if (selection) setPathEdits({ ...pathEdits, ollama_path: selection.path });
+                  } catch (error) {
+                    toast({ title: 'Falha ao selecionar executável', description: explainError(error), variant: 'error' });
+                  }
                 }}
               >
                 Procurar…
@@ -299,8 +377,12 @@ export function LocalModelsPage() {
               <Button
                 variant="outline"
                 onClick={async () => {
-                  const selection = await pickModelResource('models_directory');
-                  if (selection) setPathEdits({ ...pathEdits, models_dir: selection.path });
+                  try {
+                    const selection = await pickModelResource('models_directory');
+                    if (selection) setPathEdits({ ...pathEdits, models_dir: selection.path });
+                  } catch (error) {
+                    toast({ title: 'Falha ao selecionar pasta', description: explainError(error), variant: 'error' });
+                  }
                 }}
               >
                 Procurar…
@@ -464,7 +546,7 @@ export function LocalModelsPage() {
         <Button onClick={test} disabled={busy}>
           <ShieldCheck className="mr-1 h-4 w-4" aria-hidden /> Testar modelos
         </Button>
-        <Button variant="outline" onClick={() => void apply(false)} disabled={busy}>
+        <Button variant="outline" onClick={() => void apply(false)} disabled={busy || profileReadState !== 'ready'}>
           Aplicar perfil
         </Button>
         <p className="text-xs text-muted">
@@ -487,7 +569,7 @@ export function LocalModelsPage() {
                 <li key={blocker}>{blocker}</li>
               ))}
             </ul>
-            <Button variant="destructive" onClick={() => void apply(true)} disabled={busy}>
+            <Button variant="destructive" onClick={() => void apply(true)} disabled={busy || profileReadState !== 'ready'}>
               Aplicar mesmo assim
             </Button>
           </CardContent>

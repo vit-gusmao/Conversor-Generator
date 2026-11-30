@@ -457,7 +457,7 @@ paths:
                   timezone: America/Sao_Paulo
                   misfire_policy: run_once_latest
                   overlap_policy: skip
-                  options: { target_formats: [xlsx, txt, csv] }
+                  options: { target_formats: [xlsx, txt, csv, fields_xlsx, fields_csv] }
                   index_collection_id: null
               interval:
                 value:

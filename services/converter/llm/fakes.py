@@ -9,6 +9,7 @@ the assistant run end-to-end without Ollama.
 from __future__ import annotations
 
 import hashlib
+import asyncio
 from dataclasses import dataclass
 
 
@@ -87,6 +88,19 @@ class FakeQwenClient:
     def __init__(self, **kwargs) -> None:
         ensure_fake_allowed()
 
+    def model_status(self, model: str | None = None) -> dict:
+        target = model or self.model
+        return {
+            "available": True,
+            "server": "fake",
+            "model": target,
+            "digest": "fake",
+            "size_bytes": 0,
+            "installed_models": [target],
+            "capabilities": {"vision": True, "thinking": False, "tools": True},
+            "loaded": False,
+        }
+
     def _answer(self, messages, images=None) -> str:
         last_user = ""
         for message in reversed(messages or []):
@@ -108,6 +122,12 @@ class FakeQwenClient:
             yield {"message": {"role": "assistant", "content": chunk}, "done": False}
         yield {"message": {"role": "assistant", "content": ""}, "done": True}
 
+    async def chat_stream_async(self, messages, *, images=None, **kwargs):
+        """Async adapter used by the SSE service while retaining the sync test API."""
+        for chunk in self.chat_stream(messages, images=images, **kwargs):
+            await asyncio.sleep(0.02)
+            yield chunk
+
     def chat_json(self, messages, schema=None, **kwargs) -> dict:
         question = ""
         for message in reversed(messages or []):
@@ -115,6 +135,11 @@ class FakeQwenClient:
                 question = str(message.get("content") or "")
                 break
         return {"relevante": bool(question), "trechos": [{"doc": "D1", "pagina": 1, "texto": "trecho fake"}]}
+
+    async def chat_json_async(self, messages, schema=None, **kwargs) -> dict:
+        """Async adapter used by the window reader's deterministic E2E path."""
+        await asyncio.sleep(0.3)
+        return self.chat_json(messages, schema=schema, **kwargs)
 
     def model_present(self) -> bool:
         return True

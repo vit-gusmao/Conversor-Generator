@@ -166,11 +166,11 @@ export function SheetSelector({
       </div>
 
       {query.isError ? (
-        <span className="text-xs text-error" role="alert">
+        <span className="text-xs text-danger" role="alert">
           {explainError(query.error)}
         </span>
       ) : moreError ? (
-        <span className="text-xs text-error" role="alert">
+        <span className="text-xs text-danger" role="alert">
           {moreError}
         </span>
       ) : (

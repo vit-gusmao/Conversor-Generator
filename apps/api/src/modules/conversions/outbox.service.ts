@@ -14,6 +14,13 @@ export const OUTBOX_CANCEL = 'conversion.cancel';
 export interface EnqueueOutboxPayload {
   conversionId: string;
   runId: string;
+  ownerId: string;
+  origin: 'upload' | 'source_import' | 'chat_attachment';
+  documentId: string;
+  mimeType: string;
+  sizeBytes: number;
+  sha256: string;
+  pageCount: number | null;
   storageKey: string;
   filename: string;
   /**
@@ -287,9 +294,20 @@ export class OutboxService implements OnModuleInit, OnModuleDestroy {
       throw new Error('Payload de enfileiramento incompleto');
     }
 
+    if (!data.ownerId || !data.documentId || !data.mimeType || !data.sha256 || !data.origin) {
+      throw new Error('Metadados de identidade do documento incompletos no outbox');
+    }
+
     await this.converter.enqueue({
       runId: data.runId,
       conversionId: data.conversionId,
+      ownerId: data.ownerId,
+      origin: data.origin,
+      documentId: data.documentId,
+      mimeType: data.mimeType,
+      sizeBytes: data.sizeBytes,
+      sha256: data.sha256,
+      pageCount: data.pageCount,
       storageKey: data.storageKey,
       filename: data.filename ?? 'documento.pdf',
       options: data.options,

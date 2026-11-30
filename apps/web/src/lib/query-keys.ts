@@ -20,6 +20,7 @@ export const queryKeys = {
   },
   batches: {
     all: ['batches'] as const,
+    list: (filters: object = {}) => ['batches', 'list', filters] as const,
     detail: (id: string) => ['batches', 'detail', id] as const,
     items: (id: string, filters: object) => ['batches', id, 'items', filters] as const,
   },

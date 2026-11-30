@@ -31,6 +31,7 @@ def _clean_automation_tables():
     from sqlalchemy import delete as _delete
 
     from automation.models import AutomationEventRow, AutomationRunRow, AutomationScheduleRow
+    from automation.repository import AutomationRepository
     from models.db import get_session_factory, init_db
 
     init_db()
@@ -39,6 +40,7 @@ def _clean_automation_tables():
         session.execute(_delete(AutomationEventRow))
         session.execute(_delete(AutomationRunRow))
         session.execute(_delete(AutomationScheduleRow))
+        AutomationRepository().set_paused(session, False)
         session.commit()
     finally:
         session.close()
@@ -137,7 +139,6 @@ def _run_row(run_id: str) -> dict:
             "fence": run.fence,
             "error_code": run.error_code,
             "next_attempt_at": _utc(run.next_attempt_at),
-            "index_job_id": run.index_job_id,
             "lease_until": _utc(run.lease_until),
         }
     finally:
@@ -223,74 +224,6 @@ def test_non_transient_api_error_is_terminal_on_first_attempt(api_client, tmp_pa
     assert row["next_attempt_at"] is None
 
 
-# ------------------------------------------------------------ index reuse
-
-
-def _wait_terminal(api_client, owner: dict, run_id: str) -> dict:
-    detail = {}
-    for _ in range(200):
-        detail = api_client.get(f"/api/v1/schedule-runs/{run_id}", headers=owner["headers"]).json()
-        if detail["state"] in {"succeeded", "partial", "no_changes", "failed", "cancelled"}:
-            break
-        time.sleep(0.05)
-    return detail
-
-
-def _jobs_for_run(run_id: str) -> int:
-    from models.db import KnowledgeIndexJobRow, get_session_factory
-
-    session = get_session_factory()()
-    try:
-        rows = session.query(KnowledgeIndexJobRow).all()
-        return sum(1 for row in rows if (row.source_json or {}).get("schedule_run_id") == run_id)
-    finally:
-        session.close()
-
-
-def test_readvance_reuses_the_index_job_instead_of_enqueueing_another(api_client, tmp_path: Path):
-    from automation.executor import AutomationExecutor
-    from models.db import AutomationRunRow, get_session_factory
-
-    owner, schedule = _prepare(api_client, tmp_path, {"plan.xlsx": _xlsx("rag " * 600)})
-    collection = api_client.post(
-        "/api/v1/knowledge/collections",
-        json={"name": f"col-{uuid.uuid4().hex[:6]}"},
-        headers=owner["headers"],
-    ).json()["collection_id"]
-    run_id = _manual_run(schedule["id"], owner["id"])
-    session = get_session_factory()()
-    try:
-        run = session.get(AutomationRunRow, run_id)
-        snapshot = dict(run.snapshot_json or {})
-        snapshot["index_collection_id"] = collection
-        run.snapshot_json = snapshot
-        session.commit()
-    finally:
-        session.close()
-
-    AutomationExecutor().advance(run_id, owner["id"])
-    first_job = _run_row(run_id)["index_job_id"]
-    assert first_job
-    _wait_terminal(api_client, owner, run_id)
-
-    # Simulate a crash after the job finished but before the occurrence closed.
-    session = get_session_factory()()
-    try:
-        run = session.get(AutomationRunRow, run_id)
-        run.state = "waiting_children"
-        run.finished_at = None
-        run.lease_until = None
-        session.commit()
-    finally:
-        session.close()
-
-    progress = AutomationExecutor().advance(run_id, owner["id"])
-
-    assert progress.done is True
-    assert _run_row(run_id)["index_job_id"] == first_job
-    assert _jobs_for_run(run_id) == 1, "re-advance must not enqueue a second index job"
-
-
 # ---------------------------------------------------------------- leases
 
 
@@ -335,47 +268,6 @@ def test_lease_keeper_stops_when_the_fence_is_lost(api_client, tmp_path: Path):
 
 
 # ------------------------------------------------------------- dispatch
-
-
-def test_loop_tick_dispatches_index_jobs_queued_before_a_crash(api_client, tmp_path: Path, monkeypatch):
-    from automation.loop import AutomationLoop
-    from knowledge.indexer import KnowledgeIndexer
-    from models.db import KnowledgeIndexJobRow, get_session_factory
-
-    calls: list[str] = []
-
-    def fake(self, owner_id, collection_id, conversion_id):  # noqa: ARG001
-        calls.append(conversion_id)
-        return {"document_id": conversion_id, "status": "indexed", "chunks": 1}
-
-    monkeypatch.setattr(KnowledgeIndexer, "_index_conversion", fake)
-    job_id = f"idx_crashed_{uuid.uuid4().hex}"
-    conversion_id = f"conv-{uuid.uuid4().hex[:8]}"
-    session = get_session_factory()()
-    try:
-        session.add(
-            KnowledgeIndexJobRow(
-                id=job_id,
-                owner_id=f"owner-{uuid.uuid4().hex[:8]}",
-                collection_id=f"col-{uuid.uuid4().hex[:8]}",
-                status="queued",
-                source_json={"conversion_ids": [conversion_id], "source_paths": [], "scope": "documents"},
-            )
-        )
-        session.commit()
-    finally:
-        session.close()
-
-    loop = AutomationLoop(worker_id="dispatch-test")
-    loop.tick(now=datetime.now(UTC))
-    loop.tick(now=datetime.now(UTC))
-
-    assert calls.count(conversion_id) == 1
-    session = get_session_factory()()
-    try:
-        assert session.get(KnowledgeIndexJobRow, job_id).status == "completed"
-    finally:
-        session.close()
 
 
 # ------------------------------------------------------------ cleanup

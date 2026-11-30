@@ -7,6 +7,7 @@ import { Separator } from '@/components/ui/separator';
 import { PageHeader } from '@/components/layout/page-header';
 import { ErrorBlock, LoadingBlock } from '@/components/layout/states';
 import { useSettings } from '@/hooks/use-settings';
+import { useCapabilities } from '@/hooks/use-capabilities';
 import { useEnsureSession } from '@/hooks/use-session';
 import { explainError } from '@/lib/errors';
 import { formatBytes, formatNumber } from '@/lib/format';
@@ -32,6 +33,7 @@ export function SettingsPage() {
   );
   useEnsureSession();
   const settings = useSettings();
+  const capabilitiesQuery = useCapabilities();
 
   if (settings.isPending) {
     return (
@@ -58,6 +60,14 @@ export function SettingsPage() {
 
   const data = settings.data;
   const capabilities = Object.entries(data.capabilities ?? {});
+  const acceptedFormats = capabilitiesQuery.data?.inputs
+    .filter((input) => input.available)
+    .flatMap((input) => input.formats ?? [])
+    .filter((format, index, all) => all.indexOf(format) === index)
+    .join(', ');
+  const maxPages = capabilitiesQuery.data
+    ? capabilitiesQuery.data.limits.max_pages
+    : data.max_pages;
 
   return (
     <div>
@@ -128,8 +138,11 @@ export function SettingsPage() {
           </CardHeader>
           <CardContent className="pt-0">
             <Row label="Tamanho máximo" value={formatBytes(data.max_upload_bytes)} />
-            <Row label="Páginas máximas" value={formatNumber(data.max_pages)} />
-            <Row label="Formatos aceitos" value="PDF (application/pdf)" />
+            <Row label="Páginas máximas" value={maxPages === null ? 'Sem limite por documento' : formatNumber(maxPages)} />
+            <Row
+              label="Formatos aceitos"
+              value={acceptedFormats || (capabilitiesQuery.isError ? 'Não foi possível carregar os formatos' : 'Carregando formatos…')}
+            />
           </CardContent>
         </Card>
 
@@ -189,12 +202,12 @@ export function SettingsPage() {
                       {enabled ? (
                         <>
                           <Check className="size-4 text-success" aria-hidden="true" />
-                          <span className="text-[#8ef0cd]">Disponível</span>
+                          <span className="text-success">Disponível</span>
                         </>
                       ) : (
                         <>
                           <X className="size-4 text-danger" aria-hidden="true" />
-                          <span className="text-[#ffb4b4]">Indisponível</span>
+                          <span className="text-danger">Indisponível</span>
                         </>
                       )}
                     </span>
@@ -206,6 +219,7 @@ export function SettingsPage() {
         </Card>
       </div>
 
+      <div className="my-6">{localModelsLink}</div>
       <Separator className="my-6" />
       <p className="text-xs text-muted-2">
         Para alterar qualquer parâmetro, edite o arquivo de ambiente do serviço e reinicie a API. O frontend

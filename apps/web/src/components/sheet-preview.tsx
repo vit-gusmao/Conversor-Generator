@@ -105,7 +105,7 @@ export function SheetPreview({
         <EmptyBlock title="Aba vazia" description="Esta aba não possui células de dados." />
       ) : (
         <>
-          <div className="overflow-hidden rounded-xl border border-border">
+          <div className="max-h-[min(70vh,42rem)] overflow-auto rounded-xl border border-border">
             <Table>
               <TableHeader className="sticky top-0 z-10 bg-surface-2">
                 <TableRow>

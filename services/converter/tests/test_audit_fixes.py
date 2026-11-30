@@ -15,13 +15,15 @@ from audit.coverage import aggregate_coverage, build_coverage
 from engine.excel.writer import write_workbook
 from engine.fields.record_grouper import group_records
 from engine.normalization.normalizer import detect_locale, normalize
-from engine.structure.resolver import _residual_text
+from engine.structure.resolver import _build_unclassified_sheet, _residual_text
 from engine.tables.stream import detect_stream
+from engine.validation.candidate_validator import validate_plan
 from models.document import (
     DEST_FIELD,
     BBox,
     CellPlan,
     CoverageRow,
+    DocumentIR,
     Field,
     Line,
     PageResult,
@@ -103,6 +105,61 @@ def test_explicitly_unclassified_block_still_counts_as_covered():
     page = _page_with_block(destination="unclassified")
     stats = aggregate_coverage(build_coverage([page]))
     assert stats["coverage_percent"] == 100.0
+
+
+def test_generated_unclassified_control_cells_do_not_lower_content_provenance():
+    sheet = SheetPlan(
+        name="Não classificado",
+        kind="unclassified",
+        headers=["Texto", "Página", "Motivo"],
+        rows=[
+            [
+                CellPlan("garbage", "garbage", "text", "Texto", element_id="blk_1"),
+                CellPlan(1, "1", "integer", "Página", origin="generated"),
+                CellPlan(
+                    "Sem estrutura reconhecida", "Sem estrutura reconhecida", "text",
+                    "Motivo", origin="generated",
+                ),
+            ]
+        ],
+    )
+
+    check = next(
+        item for item in validate_plan(WorkbookPlan(sheets=[sheet]), DocumentIR("x.pdf", "a" * 64, 1))
+        if item.check == "cell_provenance"
+    )
+
+    assert check.status == "pass"
+    assert check.measured == "0.0%"
+
+
+def test_unclassified_sheet_marks_its_page_and_reason_as_generated():
+    block = TextBlock(
+        "blk_noise", 1, BBox(0, 0, 10, 10), "em",
+    )
+    ir = DocumentIR("x.pdf", "a" * 64, 1, pages=[PageResult(1, 100, 100, blocks=[block])])
+
+    sheet = _build_unclassified_sheet(ir, set())
+
+    assert sheet is not None
+    assert sheet.rows[0][0].element_id == "blk_noise"
+    assert sheet.rows[0][1].origin == "generated"
+    assert sheet.rows[0][2].origin == "generated"
+
+
+def test_missing_content_cell_provenance_still_warns():
+    sheet = SheetPlan(
+        name="Dados", kind="records", headers=["Valor"],
+        rows=[[CellPlan("extraído", "extraído", "text", "Valor", origin="ocr")]],
+    )
+
+    check = next(
+        item for item in validate_plan(WorkbookPlan(sheets=[sheet]), DocumentIR("x.pdf", "a" * 64, 1))
+        if item.check == "cell_provenance"
+    )
+
+    assert check.status == "warn"
+    assert check.measured == "100.0%"
 
 
 def test_destination_without_tokens_keeps_percent_sane():

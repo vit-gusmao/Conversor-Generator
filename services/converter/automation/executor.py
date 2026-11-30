@@ -1,6 +1,6 @@
 """Resumable occurrence executor (T8, doc 05 §6/§8).
 
-Phases are small and durable: ``scan → snapshot → submit → convert → index →
+Phases are small and durable: ``scan → snapshot → submit → convert → collect →
 finalize``. Every step re-reads the frozen snapshot, so an edit made after the
 occurrence was created never changes which files that run processes; revoking
 the root still blocks reads. A crash at any boundary resumes from the persisted
@@ -15,6 +15,7 @@ import. Any other failure, or the attempt after the last delay, is terminal.
 from __future__ import annotations
 
 import time
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any, Callable
 
@@ -31,8 +32,6 @@ RETRY_DELAYS = (30, 120, 300)
 CONVERT_WAIT_SECONDS = 120
 TRANSIENT_CODES = frozenset({"GATEWAY_TIMEOUT", "GATEWAY_UNAVAILABLE"})
 TRANSIENT_HTTP_STATUS = frozenset({408, 429})
-#: How a finished index job closes its occurrence (a failed index is partial).
-_RUN_STATE_FOR_JOB = {"completed": "succeeded", "partial": "partial", "failed": "partial"}
 
 
 def _is_transient(exc: BaseException) -> bool:
@@ -97,6 +96,23 @@ class AutomationExecutor:
             return RunProgress(run_id=run_id, state="skipped", phase="finalize", done=True)
 
         if self._cancel_requested(run_id):
+            if fence is None:
+                from automation.scheduler import AutomationScheduler
+                from models.db import get_session_factory
+
+                session = get_session_factory()()
+                try:
+                    lease = AutomationScheduler(worker_id="executor-cancel").claim_run(
+                        session, run_id=run_id, owner_id=owner,
+                    )
+                    session.commit()
+                    if lease is None:
+                        latest, _ = self._load(run_id, owner)
+                        return RunProgress(run_id=run_id, state=latest.state if latest else "cancelling",
+                                           phase=latest.phase if latest else "finalize", done=False)
+                    self._fence = lease.fence
+                finally:
+                    session.close()
             self._finish(run_id, "cancelled", {})
             return RunProgress(
                 run_id=run_id, state="cancelled", phase=run.phase or "scan", done=True
@@ -121,34 +137,45 @@ class AutomationExecutor:
             detail = {"import_id": import_id, "counts": result.get("counts")}
 
             if state == "succeeded":
-                index_detail = self._index_phase(run_id, owner, snapshot, result)
-                if index_detail:
-                    detail["index"] = index_detail
-                    if index_detail.get("status") == "queued":
-                        # Indexing runs as a durable job; the occurrence waits
-                        # for it instead of declaring itself complete early.
-                        if not self._mark_waiting_children(run_id, self.fence):
-                            # A cancellation (S15) or a reclaim landed first:
-                            # honour it instead of overwriting. _finish is
-                            # fence-checked, so a lost fence writes nothing.
-                            self._finish(run_id, "cancelled", detail)
-                            return RunProgress(
-                                run_id=run_id, state="cancelled", phase="index",
-                                done=True, detail=detail,
-                            )
-                        self._reconcile_waiting(index_detail["job_id"])
-                        return RunProgress(
-                            run_id=run_id,
-                            state="waiting_children",
-                            phase="index",
-                            done=False,
-                            detail=detail,
-                        )
-                    if index_detail.get("status") == "terminal":
-                        state = _RUN_STATE_FOR_JOB.get(index_detail.get("job_status"), "partial")
+                outputs = snapshot.get("outputs") or {}
+                if outputs.get("write_to_folder", {}).get("enabled"):
+                    self._set_run_fields(run_id, phase="export")
+                    from automation.output_writer import export_run_outputs
+                    report = export_run_outputs(
+                        owner_id=owner, import_id=import_id, outputs=outputs,
+                        automation_name=str(snapshot.get("schedule_name") or "automacao"),
+                        previous_report=run.output_report_json or {},
+                        before_publish=lambda: self._publication_guard(run_id),
+                        commit_report=lambda value: self._commit_output_report(run_id, value),
+                    )
+                    detail["outputs"] = report
+                    if report.get("status") == "partial":
+                        state = "partial"
+
+            if state == "succeeded":
+                self._set_run_fields(run_id, phase="collect")
+                collect_detail = self._collect_phase(owner, snapshot, result)
+                if collect_detail:
+                    detail["collect"] = collect_detail
+                    if collect_detail.get("status") == "partial":
+                        state = "partial"
             self._finish(run_id, state, detail)
             return RunProgress(run_id=run_id, state=state, phase="finalize", done=True, detail=detail)
-        except Exception as exc:  # noqa: BLE001 - terminal with diagnostics
+        except Exception as exc:  # noqa: BLE001 - publication abort is a non-terminal handoff
+            from automation.output_writer import OutputPublicationAborted
+
+            if isinstance(exc, OutputPublicationAborted):
+                latest, _ = self._load(run_id, owner)
+                current_state = latest.state if latest is not None else "failed"
+                current_phase = latest.phase if latest is not None else "export"
+                return RunProgress(
+                    run_id=run_id,
+                    state=current_state,
+                    phase=current_phase or "export",
+                    done=current_state in TERMINAL_STATES,
+                    detail={"code": "OUTPUT_PUBLICATION_ABORTED", "message": str(exc)},
+                )
+
             import traceback
 
             from api.deps import ApiError
@@ -215,8 +242,71 @@ class AutomationExecutor:
         """
         expected = self.fence
         if expected is None:
-            return True
+            return False
         return run.fence == expected
+
+    @contextmanager
+    def _publication_guard(self, run_id: str):
+        """Hold a conditional DB row lock across one filesystem replace.
+
+        Updating the fence to its current value is a no-op at the data level,
+        but acquires the row/write lock in supported databases. This closes
+        the gap where recovery could bump the fence after validation but
+        before ``os.replace`` publishes the artifact.
+        """
+        from sqlalchemy import update
+        from automation.output_writer import OutputPublicationAborted
+
+        expected = self.fence
+        if expected is None:
+            raise OutputPublicationAborted("run has no publication fence")
+        session = get_session_factory()()
+        try:
+            result = session.execute(
+                update(AutomationRunRow)
+                .where(
+                    AutomationRunRow.id == run_id,
+                    AutomationRunRow.fence == expected,
+                    AutomationRunRow.cancel_requested_at.is_(None),
+                    AutomationRunRow.state.notin_(("cancelling",) + TERMINAL_STATES),
+                )
+                .values(fence=expected)
+                .execution_options(synchronize_session=False)
+            )
+            if result.rowcount != 1:
+                raise OutputPublicationAborted("run lease was reclaimed or cancellation was requested")
+            yield
+            session.commit()
+        except BaseException:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    def _commit_output_report(self, run_id: str, report: dict[str, Any]) -> bool:
+        """Persist an output report only while this fence still owns the run."""
+        from sqlalchemy import update
+
+        expected = self.fence
+        if expected is None:
+            return False
+        session = get_session_factory()()
+        try:
+            result = session.execute(
+                update(AutomationRunRow)
+                .where(
+                    AutomationRunRow.id == run_id,
+                    AutomationRunRow.fence == expected,
+                    AutomationRunRow.cancel_requested_at.is_(None),
+                    AutomationRunRow.state.notin_(("cancelling",) + TERMINAL_STATES),
+                )
+                .values(output_report_json=report)
+                .execution_options(synchronize_session=False)
+            )
+            session.commit()
+            return result.rowcount == 1
+        finally:
+            session.close()
 
     def _mark_waiting_children(self, run_id: str, fence: int | None = None) -> bool:
         """Move an occurrence to ``waiting_children`` under its fence.
@@ -276,6 +366,7 @@ class AutomationExecutor:
                 request={
                     "options": snapshot.get("options") or {},
                     "collection_id": snapshot.get("index_collection_id"),
+                    "outputs": snapshot.get("outputs") or {},
                 },
                 idempotency_key=f"schedule-run:{run.id}",
                 schedule_run_id=run.id,
@@ -287,6 +378,7 @@ class AutomationExecutor:
                 request={
                     "options": snapshot.get("options") or {},
                     "collection_id": snapshot.get("index_collection_id"),
+                    "outputs": snapshot.get("outputs") or {},
                 },
                 idempotency_key=f"schedule-run:{run.id}",
                 schedule_run_id=run.id,
@@ -294,59 +386,30 @@ class AutomationExecutor:
         self._set_run_fields(run.id, import_id=record["id"])
         return record
 
-    def _index_job_id(self, run_id: str) -> str | None:
-        session = get_session_factory()()
-        try:
-            run = session.get(AutomationRunRow, run_id)
-            return run.index_job_id if run is not None else None
-        finally:
-            session.close()
-
-    def _index_phase(
-        self, run_id: str, owner_id: str, snapshot: dict[str, Any], result: dict[str, Any]
-    ) -> dict[str, Any] | None:
-        """Create the occurrence's index job once, or report the one it already has."""
-        collection_id = snapshot.get("index_collection_id")
+    def _collect_phase(self, owner_id: str, snapshot: dict[str, Any], result: dict[str, Any]) -> dict[str, Any] | None:
+        """Add completed conversions to their document collection immediately."""
+        collection_id = snapshot.get("collection_id") or snapshot.get("index_collection_id")
         if not collection_id:
             return None
-        from knowledge.job_runner import KnowledgeJobRunner
-
-        runner = KnowledgeJobRunner()
-        known_job = self._index_job_id(run_id)
-        if known_job:
-            existing = runner.get(known_job, owner_id)
-            if existing["status"] != "not_found":
-                return self._index_detail(known_job, existing["status"])
-
+        from assistant.collections_repository import CollectionsRepository
         conversion_ids = self._successful_conversion_ids(owner_id, result.get("id"))
         if not conversion_ids:
-            return {"status": "skipped", "reason": "no_published_conversions"}
-        # Deterministic id per occurrence: a crash between create and the run
-        # update cannot leave a second job behind on the next advance.
-        job = runner.create(
-            owner_id=owner_id,
-            collection_id=collection_id,
-            conversion_ids=conversion_ids,
-            schedule_run_id=run_id,
-            job_id=f"idx_{run_id}",
-        )
-        self._set_run_fields(run_id, index_job_id=job["job_id"])
-        if job["status"] == "queued":
-            runner.dispatch_async(job["job_id"], owner_id)
-        return self._index_detail(job["job_id"], job["status"])
-
-    @staticmethod
-    def _index_detail(job_id: str, job_status: str) -> dict[str, Any]:
-        if job_status in {"queued", "running"}:
-            return {"status": "queued", "job_id": job_id, "job_status": job_status}
-        return {"status": "terminal", "job_id": job_id, "job_status": job_status}
-
-    @staticmethod
-    def _reconcile_waiting(job_id: str) -> None:
-        """Close the occurrence if its job finished before it was marked waiting."""
-        from knowledge.job_runner import KnowledgeJobRunner
-
-        KnowledgeJobRunner().finalize_parent_run(job_id)
+            return {"status": "skipped", "reason": "no_published_conversions", "added": 0}
+        repository = CollectionsRepository()
+        added = stale = 0
+        for conversion_id in conversion_ids:
+            origin = repository.source_origin(owner_id, conversion_id)
+            if origin:
+                generation = repository.head_generation(owner_id, collection_id, origin)
+                ok = repository.collect_conversion(owner_id=owner_id, collection_id=collection_id,
+                    conversion_id=conversion_id, source_id=origin["source_id"],
+                    relative_path=origin["relative_path"], expected_generation=generation)
+            else:
+                ok = repository.collect_conversion(owner_id=owner_id, collection_id=collection_id,
+                    conversion_id=conversion_id)
+            if ok: added += 1
+            else: stale += 1
+        return {"status": "completed" if not stale else "partial", "added": added, "skipped_stale": stale}
 
     def _successful_conversion_ids(self, owner_id: str, import_id: str | None) -> list[str]:
         if not import_id:
@@ -396,6 +459,8 @@ class AutomationExecutor:
         try:
             run = session.get(AutomationRunRow, run_id)
             if run is None:
+                return
+            if not self._fence_valid(session, run):
                 return
             for key, value in fields.items():
                 setattr(run, key, value)

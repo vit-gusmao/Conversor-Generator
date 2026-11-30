@@ -80,8 +80,13 @@ describe('RouteError — shell resiliente (P6-A6/D4)', () => {
     });
     const Component = lazyWithReload(failing);
 
-    render(<Component />);
+    const router = createMemoryRouter(
+      [{ path: '/', element: <Component />, errorElement: <RouteError /> }],
+      { initialEntries: ['/'] },
+    );
+    render(<RouterProvider router={router} />);
     await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
     expect(window.sessionStorage.getItem('web:chunk-reload')).toBe('1');
+    expect(await screen.findByText(/algo deu errado nesta página/i)).toBeInTheDocument();
   });
 });

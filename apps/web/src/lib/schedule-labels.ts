@@ -35,6 +35,8 @@ export const RUN_PHASE_LABELS: Record<RunPhase, string> = {
   snapshot: 'captura',
   submit: 'envio',
   convert: 'conversão',
+  export: 'exportação',
+  collect: 'coleta',
   index: 'indexação',
   finalize: 'finalização',
 };
@@ -93,8 +95,16 @@ export function runStateVariant(state: RunState | string): NonNullable<BadgeProp
 
 /** Human rule text, e.g. "todo dia às 08:00" or "a cada 1 h". */
 export function ruleLabel(schedule: Pick<ScheduleRecord, 'rule'>): string {
-  const rule = schedule.rule;
-  if (rule.kind === 'daily') return `todo dia às ${rule.local_time}`;
+  const rule = schedule.rule as unknown as Record<string, unknown>;
+  if (rule.kind === 'daily' && typeof rule.local_time === 'string') return `todo dia às ${rule.local_time}`;
+  if (Array.isArray(rule.times)) {
+    const times = (rule.times as string[]).join(', ');
+    if (rule.kind === 'daily') return `todo dia às ${times}`;
+    if (rule.kind === 'weekly') return `semanal às ${times}`;
+    return `mensal nos dias ${(rule.days_of_month as number[]).join(', ')} às ${times}`;
+  }
+  if (rule.kind === 'once') return `uma vez em ${String(rule.at_local ?? '')}`;
+  if (rule.kind === 'interval' && typeof rule.every === 'number') return `a cada ${rule.every} ${String(rule.unit)}`;
   const seconds = Number(rule.every_seconds ?? 0);
   if (seconds % 86_400 === 0) return `a cada ${seconds / 86_400} dia(s)`;
   if (seconds % 3600 === 0) return `a cada ${seconds / 3600} h`;

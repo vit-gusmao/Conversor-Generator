@@ -7,12 +7,13 @@
  */
 
 import { useEffect, useState } from 'react';
-import { FileImage, FileText, RotateCcw, StopCircle, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, FileImage, FileText, RotateCcw, StopCircle, X } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import type { BadgeProps } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { formatBytes } from '@/lib/format';
 import { cn } from '@/lib/utils';
+import { ACCEPTED_DOCUMENT_ACCEPT } from '@/lib/validate-file';
 import type { UploadItem, UploadItemState } from '@/stores/upload-queue';
 
 export const UPLOAD_ITEM_STATE_LABELS: Record<UploadItemState, string> = {
@@ -48,6 +49,9 @@ export interface UploadItemListProps {
   onRemove?: (clientItemId: string) => void;
   onRetry?: (clientItemId: string) => void;
   onCancel?: (clientItemId: string) => void;
+  onReselect?: (clientItemId: string, file: File) => void;
+  onReorder?: (sourceId: string, targetId: string) => void;
+  busy?: boolean;
   /** Rows rendered before "mostrar mais". */
   initialLimit?: number;
   emptyMessage?: string;
@@ -59,11 +63,15 @@ export function UploadItemList({
   onRemove,
   onRetry,
   onCancel,
+  onReselect,
+  onReorder,
+  busy = false,
   initialLimit = 100,
   emptyMessage = 'Nenhum arquivo na fila.',
   className,
 }: UploadItemListProps) {
   const [limit, setLimit] = useState(initialLimit);
+  const [draggedId, setDraggedId] = useState<string | null>(null);
 
   // Removing rows should never leave the list "scrolled" past the data.
   useEffect(() => {
@@ -97,7 +105,16 @@ export function UploadItemList({
           return (
             <li
               key={item.clientItemId}
-              className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-surface/60 px-4 py-3"
+              draggable={!busy && Boolean(onReorder) && item.state === 'queued'}
+              onDragStart={() => setDraggedId(item.clientItemId)}
+              onDragOver={(event) => { if (draggedId && onReorder) event.preventDefault(); }}
+              onDrop={(event) => {
+                event.preventDefault();
+                if (draggedId) onReorder?.(draggedId, item.clientItemId);
+                setDraggedId(null);
+              }}
+              onDragEnd={() => setDraggedId(null)}
+              className={cn('flex flex-wrap items-center gap-3 rounded-xl border border-border bg-surface/60 px-4 py-3', draggedId === item.clientItemId && 'opacity-50')}
             >
               <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-accent/10 text-accent">
                 <Icon className="size-4" aria-hidden="true" />
@@ -119,6 +136,10 @@ export function UploadItemList({
               <Badge variant={STATE_VARIANTS[item.state]}>{UPLOAD_ITEM_STATE_LABELS[item.state]}</Badge>
 
               <div className="flex items-center gap-1">
+                {onReorder ? <>
+                  <button type="button" aria-label={`Mover ${item.filename} para cima`} disabled={busy || visible.indexOf(item) === 0} onClick={() => onReorder(item.clientItemId, items[Math.max(0, items.indexOf(item) - 1)]!.clientItemId)} className="rounded-lg p-2 text-muted-2 hover:bg-surface-3 disabled:opacity-40"><ArrowUp className="size-4" aria-hidden="true" /></button>
+                  <button type="button" aria-label={`Mover ${item.filename} para baixo`} disabled={busy || items.indexOf(item) === items.length - 1} onClick={() => onReorder(item.clientItemId, items[Math.min(items.length - 1, items.indexOf(item) + 1)]!.clientItemId)} className="rounded-lg p-2 text-muted-2 hover:bg-surface-3 disabled:opacity-40"><ArrowDown className="size-4" aria-hidden="true" /></button>
+                </> : null}
                 {canRetry ? (
                   <button
                     type="button"
@@ -147,10 +168,27 @@ export function UploadItemList({
                     onClick={() => onRemove?.(item.clientItemId)}
                     aria-label={`Remover ${item.filename}`}
                     title="Remover da fila"
+                    disabled={busy}
                     className="rounded-lg p-2 text-muted-2 transition-colors hover:bg-surface-3 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                   >
                     <X className="size-4" aria-hidden="true" />
                   </button>
+                ) : null}
+                {item.state === 'needs_reselection' && onReselect ? (
+                  <label className="inline-flex cursor-pointer items-center rounded-lg px-2 py-1 text-xs font-medium text-accent hover:bg-surface-3 focus-within:ring-2 focus-within:ring-accent">
+                    Selecionar novamente
+                    <input
+                      type="file"
+                      accept={ACCEPTED_DOCUMENT_ACCEPT}
+                      aria-label={`Selecionar ${item.filename} novamente`}
+                      className="sr-only"
+                      onChange={(event) => {
+                        const file = event.target.files?.[0];
+                        if (file) onReselect(item.clientItemId, file);
+                        event.target.value = '';
+                      }}
+                    />
+                  </label>
                 ) : null}
               </div>
 

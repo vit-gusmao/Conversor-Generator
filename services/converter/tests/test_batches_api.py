@@ -113,6 +113,31 @@ def test_batches_are_isolated_between_owners(api_client):
     assert other.status_code == 403
 
 
+def test_batch_list_and_patch_update_accepting_options(api_client):
+    device = "dev_batch_list_patch"
+    created = api_client.post(
+        "/api/v1/batches",
+        json={"client_batch_key": "key-list-patch", "auto_seal": False},
+        headers=_headers(device),
+    )
+    assert created.status_code == 201, created.text
+    batch_id = created.json()["batch_id"]
+
+    listing = api_client.get("/api/v1/batches?limit=20", headers=_headers(device))
+    assert listing.status_code == 200, listing.text
+    assert any(item["batch_id"] == batch_id for item in listing.json()["items"])
+
+    updated = api_client.patch(
+        f"/api/v1/batches/{batch_id}",
+        json={"name": "Relatórios", "options": {"consolidate": {"enabled": True, "format": "csv"}}, "auto_seal": True},
+        headers=_headers(device),
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["name"] == "Relatórios"
+    assert updated.json()["auto_seal"] is True
+    assert updated.json()["options"]["consolidate"]["format"] == "csv"
+
+
 def test_register_item_replays_and_detects_divergence(api_client):
     batch = _create_batch(api_client, "dev_item_replay", "key-div").json()
     batch_id = batch["batch_id"]
@@ -209,7 +234,7 @@ def test_sealed_batch_rejects_new_items_and_is_idempotent(api_client):
 # --------------------------------------------------------------------------- #
 
 
-def test_document_uploaded_in_parts_creates_one_conversion(api_client, pdf_paths):
+def test_document_uploaded_in_parts_creates_one_conversion(api_client, pdf_paths, batch_fake_ocr):
     device = "dev_parts"
     batch = _create_batch(api_client, device, "key-parts").json()
     batch_id = batch["batch_id"]
@@ -366,12 +391,25 @@ def test_spreadsheet_item_is_reported_as_spreadsheet(api_client):
     assert accepted.status_code == 201, accepted.text
     item = accepted.json()["item"]
     assert item["kind"] == "spreadsheet"
-    assert item["available_formats"] == ["xlsx", "txt", "csv"]
+    assert item["available_formats"] == [
+        "xlsx", "txt", "csv", "fields_xlsx", "fields_csv"
+    ]
 
     listing = api_client.get(
         f"/api/v1/batches/{batch['batch_id']}/items", headers=_headers(device)
     ).json()
     assert listing["items"][0]["kind"] == "spreadsheet"
+
+
+def test_pdf_batch_item_reports_configured_default_export_formats(api_client):
+    from config import settings
+
+    device = "dev_pdf_default_exports"
+    batch = _create_batch(api_client, device, "key-pdf-default-exports").json()
+    accepted = _register(api_client, device, batch["batch_id"], "pdf-1", "report.pdf", 100)
+
+    assert accepted.status_code == 201, accepted.text
+    assert accepted.json()["item"]["available_formats"] == settings.target_formats()
 
 
 def test_abort_removes_parts_and_marks_the_item(api_client, pdf_paths):

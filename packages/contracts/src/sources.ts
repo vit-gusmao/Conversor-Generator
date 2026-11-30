@@ -52,6 +52,8 @@ export interface SourceRootInfo {
   runtime_available: boolean;
   display_path: string;
   created_at: string;
+  access?: 'read' | 'write';
+  scope?: 'directory' | 'file';
 }
 
 export interface SourceCreateRequest {
@@ -90,6 +92,10 @@ export interface SourceValidation {
   estimated_files: number;
   estimated_bytes: number;
   warnings: string[];
+  total_files?: number;
+  total_bytes?: number;
+  by_extension?: Record<string, number>;
+  truncated?: boolean;
 }
 
 export interface SourceDefinitionSnapshot {
@@ -134,7 +140,7 @@ const patternsSchema = z.array(z.string().min(1).max(255)).max(64).nullable();
 export const sourceCreateSchema = z
   .object({
     root_id: z.string().min(1).max(128),
-    relative_path: z.string().min(1).max(1024),
+    relative_path: z.string().max(1024),
     kind: z.enum(SOURCE_KINDS),
     name: z.string().min(1).max(200),
     recursive: z.boolean().optional().default(false),
@@ -192,7 +198,7 @@ export function parseSourceCreate(input: unknown): SourceCreateRequest {
   const data = parsed.data;
   const relative = data.relative_path.replace(/\\/g, '/');
   const parts = relative.split('/').filter((part) => part !== '' && part !== '.');
-  if (relative.startsWith('/') || parts.length === 0) {
+  if (relative.startsWith('/') || (parts.length === 0 && data.kind !== 'directory')) {
     throw new ContractError(
       'INVALID_SOURCE',
       'relative_path deve nomear um arquivo ou pasta dentro da raiz concedida.',
@@ -208,7 +214,7 @@ export function parseSourceCreate(input: unknown): SourceCreateRequest {
   }
   return {
     root_id: data.root_id,
-    relative_path: data.relative_path,
+    relative_path: data.kind === 'directory' && parts.length === 0 ? '' : data.relative_path,
     kind: data.kind,
     name: data.name,
     recursive: data.recursive,

@@ -8,6 +8,7 @@ them; the desktop adds grants through its own authenticated channel (T12).
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,8 @@ from sources.scanner import SourceUnavailable, scan_source
 from sources.types import SourceCandidate, SourceValidation
 
 MAX_SAMPLE_FILES = 100
+MAX_VALIDATION_FILES = 50_000
+VALIDATION_TIMEOUT_SECONDS = 10.0
 
 
 class SourceService:
@@ -36,14 +39,25 @@ class SourceService:
         runtime_id: str = "local",
         label: str | None = None,
         grant_channel: str = "local-admin",
+        access: str = "read",
+        scope: str = "directory",
     ) -> dict[str, Any]:
         from sources.path_policy import validate_root_path
 
+        if access not in {"read", "write"} or scope not in {"directory", "file"} or (access == "write" and scope != "directory"):
+            from api.deps import ApiError
+            raise ApiError(400, "INVALID_ROOT_SCOPE", "Concessão de raiz inválida.")
         try:
-            root_path = validate_root_path(canonical_path)
+            if scope == "file":
+                root_path = Path(canonical_path)
+                if not root_path.is_absolute():
+                    raise PathPolicyError("INVALID_ROOT", "A raiz concedida deve ser absoluta.")
+                validate_root_path(str(root_path.parent))
+            else:
+                root_path = validate_root_path(canonical_path)
         except PathPolicyError as exc:
             raise self._api_error(exc) from exc
-        if not root_path.exists() or not root_path.is_dir():
+        if not root_path.exists() or (scope == "directory" and not root_path.is_dir()) or (scope == "file" and not root_path.is_file()):
             from api.deps import ApiError
 
             raise ApiError(
@@ -68,12 +82,16 @@ class SourceService:
             granted_by=granted_by,
             label=label,
             grant_channel=grant_channel,
+            access=access,
+            scope=scope,
         )
         return {
             "id": root.id,
             "owner_id": owner_id,
             "runtime_id": runtime_id,
             "label": label,
+            "access": access,
+            "scope": scope,
             "created_at": root.created_at.isoformat(),
         }
 
@@ -86,6 +104,8 @@ class SourceService:
                 {
                     "id": root.id,
                     "label": root.label,
+                    "access": root.access,
+                    "scope": root.scope,
                     "runtime_id": root.runtime_id,
                     "runtime_available": available,
                     # The absolute path is shown only to its own owner.
@@ -113,6 +133,10 @@ class SourceService:
                 "Raiz concedida inexistente para este dono.",
                 details={"root_id": create.root_id},
             )
+        if (root.scope == "file") != (create.kind == "file"):
+            raise ApiError(400, "SOURCE_SCOPE_MISMATCH", "A fonte não corresponde ao escopo concedido.")
+        if root.access != "read":
+            raise ApiError(400, "SOURCE_ROOT_NOT_READABLE", "Raiz de saída não pode ser usada como fonte.")
         try:
             resolve_source_path(root.canonical_path, create.relative_path, allow_empty=True)
         except PathPolicyError as exc:
@@ -151,6 +175,34 @@ class SourceService:
             items.append(self.source_payload(source, root))
         return items
 
+    def source_tree(self, session: Session, *, root_id: str, owner_id: str, path: str = "") -> list[dict[str, Any]]:
+        from sources.tree import list_source_tree
+        from api.deps import ApiError
+
+        root = self.repository.get_root(session, root_id=root_id, owner_id=owner_id)
+        if root is None:
+            raise ApiError(404, "ROOT_NOT_FOUND", "Raiz concedida inexistente ou revogada.")
+        try:
+            return list_source_tree(root.canonical_path, path)
+        except (PathPolicyError, ValueError) as exc:
+            raise ApiError(400, getattr(exc, "code", "INVALID_SOURCE_PATH"), str(exc)) from exc
+
+    def list_imports(self, session: Session, *, source_id: str, owner_id: str, limit: int = 20) -> list[dict[str, Any]]:
+        source = self.repository.get_source(session, source_id=source_id, owner_id=owner_id)
+        if source is None:
+            from api.deps import ApiError
+            raise ApiError(404, "SOURCE_NOT_FOUND", "Fonte inexistente ou de outro dono.")
+        rows = self.repository.list_imports(session, source_id=source_id, owner_id=owner_id, limit=limit)
+        return [{
+            "id": row.id, "owner_id": row.owner_id, "source_id": row.source_id,
+            "source_version": row.source_version, "status": row.status,
+            "definition": row.definition_json, "batch_id": row.batch_id,
+            "counts": {"total": row.total_files, "imported": row.imported_files,
+                       "skipped": row.skipped_files, "failed": row.failed_files},
+            "error": ({"code": row.error_code, "message": row.error_message} if row.error_code else None),
+            "created_at": row.created_at.isoformat(), "updated_at": row.updated_at.isoformat(),
+        } for row in rows]
+
     def validate_source(self, session: Session, *, source_id: str, owner_id: str) -> SourceValidation:
         """Sampled validation; never starts a conversion."""
         source = self.repository.get_source(session, source_id=source_id, owner_id=owner_id)
@@ -177,11 +229,27 @@ class SourceService:
             warnings: list[str] = []
             total_files = 0
             total_bytes = 0
-            for candidate in scan_source(definition):
+            by_extension: dict[str, int] = {}
+            deadline = time.monotonic() + VALIDATION_TIMEOUT_SECONDS
+            truncated = False
+            timeout_hit = False
+
+            def validation_timed_out() -> bool:
+                nonlocal timeout_hit
+                timeout_hit = time.monotonic() >= deadline
+                return timeout_hit
+
+            for candidate in scan_source(definition, cancel_check=validation_timed_out):
+                if total_files >= MAX_VALIDATION_FILES or time.monotonic() >= deadline:
+                    truncated = True
+                    break
                 total_files += 1
                 total_bytes += candidate.size_bytes
+                suffix = Path(candidate.relative_path).suffix.casefold() or "(sem extensão)"
+                by_extension[suffix] = by_extension.get(suffix, 0) + 1
                 if len(candidates) < MAX_SAMPLE_FILES:
                     candidates.append(candidate)
+            truncated = truncated or timeout_hit
             return SourceValidation(
                 source_id=source_id,
                 ok=True,
@@ -192,6 +260,8 @@ class SourceService:
                 estimated_files=total_files,
                 estimated_bytes=total_bytes,
                 warnings=warnings,
+                truncated=truncated,
+                by_extension=by_extension,
             )
         except SourceUnavailable as exc:
             return SourceValidation(

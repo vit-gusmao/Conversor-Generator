@@ -73,47 +73,13 @@ describe('Automation parity (upgrade T6)', () => {
     return (response.body.user?.id ?? response.body.user_id ?? '') as string;
   }
 
-  it('resolves a Prisma-only conversion into authorized RAG references', async () => {
-    const owner = await ownerIdFor('device-auto-1');
-    // The filename lives on the Document row (Conversion has no filename column).
-    prisma.documents.push({
-      id: 'doc_prisma_only',
-      ownerId: owner,
-      filename: 'planilha.xlsx',
-      mimeType: 'application/pdf',
-      sizeBytes: 10,
-      sha256: 'sha-prisma-only',
-      storageKey: 'aa/sha-prisma-only.pdf',
-      createdAt: new Date(),
-    });
-    prisma.conversions.push({
-      id: 'conv_prisma_only',
-      ownerId: owner,
-      documentId: 'doc_prisma_only',
-      activeRunId: 'run_prisma_only',
-      deletedAt: null,
-      status: 'completed',
-    });
-
-    const response = await request(app.getHttpServer())
+  it('does not expose the retired RAG index-job API', async () => {
+    await ownerIdFor('device-auto-1');
+    await request(app.getHttpServer())
       .post('/api/v1/knowledge/index-jobs')
       .set('x-device-id', 'device-auto-1')
       .send({ conversion_ids: ['conv_prisma_only'] })
-      .expect(202);
-
-    expect(response.body.documents).toHaveLength(1);
-    expect(response.body.documents[0]).toMatchObject({ status: 'indexed', chunks: 3 });
-
-    const authorizedCall = proxyJson.mock.calls.find(
-      ([target]) => target === '/internal/v1/knowledge/authorized-index',
-    );
-    expect(authorizedCall).toBeDefined();
-    const body = authorizedCall![1].body as Record<string, string>;
-    expect(body.conversion_id).toBe('conv_prisma_only');
-    expect(body.document_id).toBe('doc_prisma_only');
-    expect(body.run_id).toBe('run_prisma_only');
-    expect(body.owner_id).toBe(owner);
-    expect(body.filename).toBe('planilha.xlsx');
+      .expect(404);
   });
 
   it('accepts PATCH as well as PUT for source and schedule updates', async () => {
@@ -171,20 +137,18 @@ describe('Automation parity (upgrade T6)', () => {
     proxyJson.mockResolvedValue({ status: 'indexed', chunks: 3 });
   });
 
-  it('treats a foreign conversion as not found without leaking data', async () => {
-    proxyJson.mockClear();
-    const response = await request(app.getHttpServer())
-      .post('/api/v1/knowledge/index-jobs')
-      .set('x-device-id', 'device-auto-foreign')
-      .send({ conversion_ids: ['conv_prisma_only'] })
-      .expect(202);
+  it('proxies the P4 authorized folder tree, source import history, and settings routes', async () => {
+    const owner = await ownerIdFor('device-p4-gateway');
+    proxyJson.mockReset().mockResolvedValue({ items: [] });
+    await request(app.getHttpServer()).get('/api/v1/source-roots/root-1/tree?path=2026%2FQ1').set('x-device-id', 'device-p4-gateway').expect(200);
+    await request(app.getHttpServer()).get('/api/v1/sources/source-1/imports?limit=10').set('x-device-id', 'device-p4-gateway').expect(200);
+    await request(app.getHttpServer()).get('/api/v1/automation/settings').set('x-device-id', 'device-p4-gateway').expect(200);
+    await request(app.getHttpServer()).put('/api/v1/automation/settings').set('x-device-id', 'device-p4-gateway').send({ paused: true, owner_id: 'spoof' }).expect(200);
 
-    expect(response.body.documents[0]).toMatchObject({ status: 'not_found', chunks: 0 });
-    // The gateway never calls the engine for an owner that does not own the row.
-    const authorizedCalls = proxyJson.mock.calls.filter(
-      ([target]) => target === '/internal/v1/knowledge/authorized-index',
-    );
-    expect(authorizedCalls).toHaveLength(0);
+    expect(proxyJson).toHaveBeenNthCalledWith(1, '/internal/v1/source-roots/root-1/tree?path=2026%2FQ1', { ownerId: owner });
+    expect(proxyJson).toHaveBeenNthCalledWith(2, '/internal/v1/sources/source-1/imports?limit=10', { ownerId: owner });
+    expect(proxyJson).toHaveBeenNthCalledWith(3, '/internal/v1/automation/settings', { ownerId: owner });
+    expect(proxyJson).toHaveBeenNthCalledWith(4, '/internal/v1/automation/settings', { method: 'PUT', body: { paused: true }, ownerId: owner });
   });
 
   it('accepts engine submissions and replays them idempotently', async () => {

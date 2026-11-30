@@ -1,4 +1,4 @@
-"""Local assistant (Qwen3.5-4B via Ollama)."""
+"""Local assistant (Qwen3.5 9B via Ollama)."""
 
 from assistant.ollama_client import OllamaClient, OllamaError
 from assistant.service import SYSTEM_PROMPT, AssistantService

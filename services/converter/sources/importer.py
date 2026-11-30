@@ -16,7 +16,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, or_, select, update
 
 from api.deps import ApiError
 from models.db import (
@@ -80,6 +80,8 @@ class ImportService:
         self.repository = SourceRepository()
         self.sources = SourceService()
         self.submission = submission or StandaloneSubmissionPort()
+        self._owned_fences: dict[str, int] = {}
+        self._heartbeat_at: dict[str, datetime] = {}
 
     # ------------------------------------------------------------------ api
     def start(
@@ -124,6 +126,7 @@ class ImportService:
                 "options": normalized,
                 "force": bool(request.get("force")),
                 "collection_id": request.get("collection_id"),
+                "outputs": request.get("outputs") or {},
             }
             payload_hash = canonical_request_hash(payload)
             existing = self.repository.record_import(
@@ -137,6 +140,7 @@ class ImportService:
                 options=normalized,
                 force=bool(request.get("force")),
                 collection_id=request.get("collection_id"),
+                outputs=request.get("outputs"),
                 schedule_run_id=schedule_run_id,
             )
             if existing.request_hash != payload_hash:
@@ -182,6 +186,7 @@ class ImportService:
                 "options": options,
                 "force": bool(request.get("force")),
                 "collection_id": request.get("collection_id"),
+                "outputs": request.get("outputs") or {},
             }
             request_hash = canonical_request_hash(payload)
             record = self.repository.record_import(
@@ -195,6 +200,7 @@ class ImportService:
                 options=options,
                 force=bool(request.get("force")),
                 collection_id=request.get("collection_id"),
+                outputs=request.get("outputs"),
                 schedule_run_id=schedule_run_id,
             )
             if record.request_hash != request_hash:
@@ -212,6 +218,7 @@ class ImportService:
     def run(self, import_id: str, owner_id: str) -> dict[str, Any]:
         """Execute (or resume) an import to a terminal state."""
         with _lock_for(owner_id):
+            fence = None
             session = get_session_factory()()
             try:
                 record = self.repository.get_import(session, import_id=import_id, owner_id=owner_id)
@@ -229,10 +236,37 @@ class ImportService:
                     )
                     if not resumable:
                         return self.import_payload(record)
-                record.status = "scanning"
-                record.lease_owner = f"standalone:{os.getpid()}"
-                record.lease_until = datetime.now(UTC) + timedelta(seconds=SOURCE_LEASE_SECONDS)
-                record.fence += 1
+                now = datetime.now(UTC)
+                expected_fence = record.fence
+                claimed = session.execute(
+                    update(SourceImportRow)
+                    .where(
+                        SourceImportRow.id == import_id,
+                        SourceImportRow.owner_id == owner_id,
+                        SourceImportRow.fence == expected_fence,
+                        or_(
+                            SourceImportRow.lease_owner.is_(None),
+                            SourceImportRow.lease_until.is_(None),
+                            SourceImportRow.lease_until <= now,
+                        ),
+                    )
+                    .values(
+                        status="scanning",
+                        lease_owner=f"standalone:{os.getpid()}",
+                        lease_until=now + timedelta(seconds=SOURCE_LEASE_SECONDS),
+                        fence=SourceImportRow.fence + 1,
+                    )
+                    .execution_options(synchronize_session=False)
+                )
+                if claimed.rowcount != 1:
+                    session.rollback()
+                    current = self.repository.get_import(session, import_id=import_id, owner_id=owner_id)
+                    return self.import_payload(current)
+                session.expire(record)
+                session.refresh(record)
+                fence = record.fence
+                self._owned_fences[import_id] = fence
+                self._heartbeat_at[import_id] = now
                 session.commit()
                 definition = SourceDefinitionSnapshot.from_json(record.definition_json)
                 options = record.options_json or {}
@@ -244,20 +278,22 @@ class ImportService:
 
             try:
                 self._scan_and_capture(import_id, owner_id, definition, options, options_hash, force=bool(record.force))
+                self._assert_fence(import_id, owner_id, fence)
                 self._submit_and_wait(import_id, owner_id, definition, options)
+                self._assert_fence(import_id, owner_id, fence)
             except SnapshotError as exc:
-                self._fail(import_id, owner_id, exc.code, exc.message)
+                self._fail(import_id, owner_id, exc.code, exc.message, fence=fence)
             except ApiError as exc:
                 detail = exc.detail if isinstance(exc.detail, dict) else {}
                 envelope = detail.get("error", {})
                 code = envelope.get("code", "IMPORT_FAILED")
-                self._fail(import_id, owner_id, code, envelope.get("message", str(exc)))
+                self._fail(import_id, owner_id, code, envelope.get("message", str(exc)), fence=fence)
             except SourceUnavailable as exc:
-                self._fail(import_id, owner_id, exc.code, exc.message)
+                self._fail(import_id, owner_id, exc.code, exc.message, fence=fence)
             except Exception as exc:  # noqa: BLE001 - daemon threads never die silently
                 if _is_transient_submission(exc):
                     message = getattr(exc, "message", None) or str(exc)
-                    self._fail(import_id, owner_id, GATEWAY_UNAVAILABLE_CODE, message)
+                    self._fail(import_id, owner_id, GATEWAY_UNAVAILABLE_CODE, message, fence=fence)
                     if automation:
                         # Re-raised unchanged: the executor classifies it as
                         # transient and reschedules; the next advance() resumes
@@ -271,6 +307,7 @@ class ImportService:
                         owner_id,
                         "IMPORT_INTERNAL_ERROR",
                         f"{exc}\n{traceback.format_exc(limit=6)}",
+                        fence=fence,
                     )
 
             session = get_session_factory()()
@@ -392,7 +429,7 @@ class ImportService:
 
     def _flag_vanished_origins(self, owner_id: str, source_id: str, scanned: set[str]) -> None:
         """Flag heads whose origin was imported before but is absent from this full scan."""
-        from knowledge.repository import KnowledgeRepository
+        from assistant.collections_repository import CollectionsRepository
 
         session = get_session_factory()()
         try:
@@ -408,7 +445,7 @@ class ImportService:
             session.close()
         vanished = sorted(imported - scanned)
         if vanished:
-            KnowledgeRepository().mark_source_missing(owner_id, source_id, vanished)
+            CollectionsRepository().mark_source_missing(owner_id, source_id, vanished)
 
     def _capture_batch(
         self, import_id, owner_id, definition, batch, options, options_hash, *,
@@ -541,9 +578,9 @@ class ImportService:
         finally:
             session.close()
         if missing:
-            from knowledge.repository import KnowledgeRepository
+            from assistant.collections_repository import CollectionsRepository
 
-            KnowledgeRepository().mark_source_missing(owner_id, definition.source_id, missing)
+            CollectionsRepository().mark_source_missing(owner_id, definition.source_id, missing)
 
     def _submit_and_wait(
         self,
@@ -806,11 +843,24 @@ class ImportService:
         finally:
             session.close()
 
-    def _fail(self, import_id, owner_id, code, message) -> None:
+    def _assert_fence(self, import_id: str, owner_id: str, fence: int | None) -> None:
+        if fence is None:
+            raise SnapshotError("STALE_FENCE", "Importação sem fence válido.")
         session = get_session_factory()()
         try:
             record = self.repository.get_import(session, import_id=import_id, owner_id=owner_id)
-            if record is not None and record.status not in {"completed", "partial", "cancelled"}:
+            if record is None or record.fence != fence or record.lease_owner != f"standalone:{os.getpid()}":
+                raise SnapshotError("STALE_FENCE", "A lease da importação foi assumida por outro worker.")
+            record.lease_until = datetime.now(UTC) + timedelta(seconds=SOURCE_LEASE_SECONDS)
+            session.commit()
+        finally:
+            session.close()
+
+    def _fail(self, import_id, owner_id, code, message, *, fence: int | None = None) -> None:
+        session = get_session_factory()()
+        try:
+            record = self.repository.get_import(session, import_id=import_id, owner_id=owner_id)
+            if record is not None and (fence is None or record.fence == fence) and record.status not in {"completed", "partial", "cancelled"}:
                 # A cooperative cancel is a distinct terminal state, never a
                 # failure: the user asked for it and history stays coherent.
                 record.status = "cancelled" if code == "CANCELLED" else "failed"
@@ -826,6 +876,16 @@ class ImportService:
         session = get_session_factory()()
         try:
             record = self.repository.get_import(session, import_id=import_id, owner_id=owner_id)
+            expected = self._owned_fences.get(import_id)
+            if expected is not None:
+                if record is None or record.fence != expected or record.lease_owner != f"standalone:{os.getpid()}":
+                    raise SnapshotError("STALE_FENCE", "A lease da importação foi assumida por outro worker.")
+                now = datetime.now(UTC)
+                last = self._heartbeat_at.get(import_id, now)
+                if (now - last).total_seconds() >= 30:
+                    record.lease_until = now + timedelta(seconds=SOURCE_LEASE_SECONDS)
+                    self._heartbeat_at[import_id] = now
+                    session.commit()
             return bool(record is not None and record.cancel_requested_at is not None)
         finally:
             session.close()

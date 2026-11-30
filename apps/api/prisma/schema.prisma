@@ -53,6 +53,7 @@ model Conversion {
   id             String    @id @default(uuid())
   documentId     String
   ownerId        String
+  origin         String    @default("upload")
   status         String    @default("received")
   quality        String    @default("pending")
   progress       Float     @default(0)
@@ -164,6 +165,9 @@ model Batch {
   id                String    @id @default(uuid())
   ownerId           String
   clientBatchKey    String
+  name              String?
+  optionsJson       String?
+  autoSeal          Boolean   @default(true)
   status            String    @default("accepting")
   // Optimistic-concurrency version, bumped on every state change.
   version           Int       @default(1)

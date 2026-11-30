@@ -24,7 +24,17 @@ def test_pdf_keeps_the_selected_formats():
 
 
 def test_pdf_defaults_to_all_formats():
-    assert _normalize_options(None, "pdf")["target_formats"] == ["xlsx", "txt", "csv"]
+    assert _normalize_options(None, "pdf")["target_formats"] == [
+        "xlsx", "txt", "csv", "fields_xlsx", "fields_csv"
+    ]
+
+
+def test_conversion_options_schema_defaults_to_all_pdf_formats():
+    from api.schemas import ConversionOptionsV2
+
+    assert ConversionOptionsV2().target_formats == [
+        "xlsx", "txt", "csv", "fields_xlsx", "fields_csv"
+    ]
 
 
 def test_image_defaults_to_txt():

@@ -173,4 +173,30 @@ data: ${JSON.stringify(currentQueued)}
     renderHook(() => useConversionEvents('conv-1', { enabled: false }));
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it('listens for named EventSource events such as progress', async () => {
+    const listeners = new Map<string, (event: MessageEvent) => void>();
+    class FakeEventSource {
+      onopen: (() => void) | null = null;
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      onerror: (() => void) | null = null;
+      addEventListener = vi.fn((name: string, listener: EventListenerOrEventListenerObject) => {
+        listeners.set(name, listener as (event: MessageEvent) => void);
+      });
+      close = vi.fn();
+      constructor(_url: string) {}
+    }
+    fetchMock.mockRejectedValueOnce(new Error('fetch unavailable'));
+    vi.stubGlobal('EventSource', FakeEventSource as unknown as typeof EventSource);
+    const { result, unmount } = renderHook(() =>
+      useConversionEvents('conv-1', { baseDelayMs: 5, maxDelayMs: 20 }),
+    );
+    await waitFor(() => expect(result.current.transport).toBe('eventsource'));
+
+    const event = makeEvent(1);
+    listeners.get('progress')?.({ data: JSON.stringify(event), lastEventId: 'evt-1' } as MessageEvent);
+    await waitFor(() => expect(result.current.lastEvent?.type).toBe('progress'));
+    expect(result.current.events).toHaveLength(1);
+    unmount();
+  });
 });

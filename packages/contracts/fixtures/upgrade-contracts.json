@@ -140,7 +140,9 @@
         "target_formats": [
           "xlsx",
           "txt",
-          "csv"
+          "csv",
+          "fields_xlsx",
+          "fields_csv"
         ],
         "ocr": {
           "enabled": false,
@@ -248,7 +250,9 @@
         "target_formats": [
           "xlsx",
           "txt",
-          "csv"
+          "csv",
+          "fields_xlsx",
+          "fields_csv"
         ],
         "ocr": {
           "enabled": false,

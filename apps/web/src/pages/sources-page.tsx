@@ -32,6 +32,7 @@ import { formatBytes, formatDateTime, formatNumber } from '@/lib/format';
 import { isDesktopRuntime, pickSource } from '@/lib/platform';
 import { createIntentKeys } from '@/lib/intent-keys';
 import { toast } from '@/stores/ui';
+import { FolderTree } from '@/components/automation/folder-tree';
 
 const IMPORT_STATE_LABELS: Record<string, string> = {
   pending: 'Preparando',
@@ -63,9 +64,9 @@ export function SourcesPage() {
   const [rootId, setRootId] = useState('');
   const [relativePath, setRelativePath] = useState('');
   const [kind, setKind] = useState<'file' | 'directory'>('directory');
-  const [recursive, setRecursive] = useState(false);
-  const [include, setInclude] = useState('*.xlsx,*.csv,*.pdf');
-  const [exclude, setExclude] = useState('~$*,*.tmp');
+  const [recursive, setRecursive] = useState(true);
+  const [include, setInclude] = useState('*.pdf');
+  const [exclude, setExclude] = useState('~$*,*.tmp,~wrd*');
   const [pendingArchive, setPendingArchive] = useState<SourceRecord | null>(null);
   const [activeImportId, setActiveImportId] = useState<string | null>(null);
   const [importKeys] = useState(() => createIntentKeys());
@@ -79,8 +80,8 @@ export function SourcesPage() {
   const hasRoots = availableRoots.length > 0;
 
   const submit = () => {
-    if (!name.trim() || !rootId || !relativePath.trim()) {
-      toast({ title: 'Dados incompletos', description: 'Informe nome, raiz concedida e caminho relativo.', variant: 'error' });
+    if (!name.trim() || !rootId || (kind === 'file' && !relativePath.trim())) {
+      toast({ title: 'Dados incompletos', description: 'Informe nome, raiz concedida e selecione arquivo ou pasta.', variant: 'error' });
       return;
     }
     createSource.mutate(
@@ -208,11 +209,11 @@ export function SourcesPage() {
                     try {
                       const picked = await pickSource(kind);
                       if (!picked) return; // cancelled: nothing changes
-                      // The picker granted the folder; create the source
-                      // relative to that root ('.' = the root itself).
+                      // The picker grants only the selected folder or file.
                       setRootId(picked.root_id);
                       setRelativePath(picked.display_path);
                       setKind(picked.kind);
+                      void roots.refetch();
                     } catch (error) {
                       toast({
                         title: 'Seleção não autorizada',
@@ -244,6 +245,10 @@ export function SourcesPage() {
               </SelectContent>
             </Select>
           </div>
+          {!desktop && rootId && kind === 'directory' ? <div className="sm:col-span-2">
+            <p className="mb-2 text-sm font-medium">Escolha uma pasta dentro da raiz autorizada</p>
+            <FolderTree rootId={rootId} onSelect={setRelativePath} />
+          </div> : null}
           <div className="space-y-1">
             <span className="text-sm font-medium">Incluir (separado por vírgula)</span>
             <Input id="source-include" value={include} onChange={(event) => setInclude(event.target.value)} />

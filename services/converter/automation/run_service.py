@@ -189,7 +189,7 @@ class AutomationRunService:
             "state": run.state,
             "phase": run.phase,
             "import_id": run.import_id,
-            "index_job_id": run.index_job_id,
+            "output_report": dict(run.output_report_json or {}),
             "attempt": run.attempt,
             "fence": run.fence,
             "error": (

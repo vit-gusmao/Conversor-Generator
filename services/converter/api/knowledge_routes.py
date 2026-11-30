@@ -18,24 +18,24 @@ from api.deps import ApiError, current_user
 from api.schemas import (
     ChatMessageRequest,
     CollectionCreate,
+    CollectionDocumentRequest,
     ConversationCreate,
-    IndexRequest,
+    ConversationDocumentsUpdate,
 )
+from assistant.attachments import AssistantAttachmentService
+from assistant.collections_repository import CollectionsRepository
 from assistant.service import AssistantService
 from config import settings
-from knowledge.indexer import IndexingError, KnowledgeIndexer
-from knowledge.repository import KnowledgeRepository
-from knowledge.retrieval import retrieve
 
 router = APIRouter(prefix="/api/v1", tags=["knowledge"])
-knowledge_repo = KnowledgeRepository()
-indexer = KnowledgeIndexer(knowledge_repo)
+knowledge_repo = CollectionsRepository()
 assistant = AssistantService()
+assistant_attachments = AssistantAttachmentService()
 _chat_semaphore = asyncio.Semaphore(max(1, settings.assistant_max_concurrent))
 
 
 # --------------------------------------------------------------------------- #
-# Collections and indexing
+# Collections and document sets
 # --------------------------------------------------------------------------- #
 
 
@@ -70,50 +70,31 @@ def delete_collection(collection_id: str, user: dict[str, Any] = Depends(current
     return Response(status_code=204)
 
 
-@router.post("/knowledge/index-jobs", status_code=202)
-def create_index_job(body: IndexRequest, user: dict[str, Any] = Depends(current_user)):
+@router.get("/knowledge/collections/{collection_id}/documents")
+def list_collection_documents(collection_id: str, user: dict[str, Any] = Depends(current_user)):
     try:
-        job = indexer.submit(owner_id=user["id"], request=body.model_dump())
-    except IndexingError as exc:
-        raise ApiError(400, exc.code, exc.message) from exc
+        items = knowledge_repo.list_documents(user["id"], collection_id)
     except LookupError as exc:
         raise ApiError(404, "NOT_FOUND", str(exc)) from exc
-    return job
+    return {"items": items, "total": len(items)}
 
 
-@router.get("/knowledge/index-jobs/{job_id}")
-def get_index_job(job_id: str, user: dict[str, Any] = Depends(current_user)):
-    job = knowledge_repo.get_job(user["id"], job_id)
-    if job is None:
-        raise ApiError(404, "NOT_FOUND", "Job de indexação não encontrado.")
-    return job
-
-
-@router.post("/knowledge/search")
-def search_knowledge(
-    body: dict[str, Any],
-    user: dict[str, Any] = Depends(current_user),
-):
-    query = str(body.get("query") or "").strip()
-    if not query:
-        raise ApiError(400, "INVALID_QUERY", "Informe o texto da consulta.")
-    collection_id = body.get("collection_id")
+@router.post("/knowledge/collections/{collection_id}/documents", status_code=201)
+def add_collection_document(collection_id: str, body: CollectionDocumentRequest,
+                            user: dict[str, Any] = Depends(current_user)):
     try:
-        top_k = int(body.get("top_k") or 8)
-    except (TypeError, ValueError) as exc:
-        raise ApiError(400, "INVALID_OPTION", "top_k deve ser um número inteiro.") from exc
-    citations = retrieve(
-        owner_id=user["id"],
-        query=query,
-        collection_ids=[collection_id] if collection_id else None,
-        top_k=max(1, min(top_k, 20)),
-        repository=knowledge_repo,
-    )
-    return {
-        "query": query,
-        "items": [citation.to_dict(index) for index, citation in enumerate(citations, start=1)],
-        "total": len(citations),
-    }
+        return knowledge_repo.add_member(owner_id=user["id"], collection_id=collection_id,
+                                         conversion_id=body.conversion_id)
+    except LookupError as exc:
+        raise ApiError(404, "NOT_FOUND", str(exc)) from exc
+
+
+@router.delete("/knowledge/collections/{collection_id}/documents/{conversion_id}", status_code=204)
+def remove_collection_document(collection_id: str, conversion_id: str,
+                               user: dict[str, Any] = Depends(current_user)):
+    if not knowledge_repo.remove_member(user["id"], collection_id, conversion_id):
+        raise ApiError(404, "NOT_FOUND", "Documento não encontrado no conjunto.")
+    return Response(status_code=204)
 
 
 # --------------------------------------------------------------------------- #
@@ -121,8 +102,9 @@ def search_knowledge(
 # --------------------------------------------------------------------------- #
 
 
+@router.get("/assistant/status")
 @router.get("/models/status")
-def model_status() -> dict[str, Any]:
+def model_status(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
     return assistant.status()
 
 
@@ -158,12 +140,35 @@ def delete_conversation(conversation_id: str, user: dict[str, Any] = Depends(cur
     return Response(status_code=204)
 
 
+@router.get("/chat/conversations/{conversation_id}/documents")
+def get_conversation_documents(conversation_id: str, user: dict[str, Any] = Depends(current_user)):
+    if assistant.get_conversation(user["id"], conversation_id) is None:
+        raise ApiError(404, "NOT_FOUND", "Conversa não encontrada.")
+    items = knowledge_repo.conversation_documents(user["id"], conversation_id)
+    return {"items": items, "total": len(items)}
+
+
+@router.put("/chat/conversations/{conversation_id}/documents")
+def put_conversation_documents(conversation_id: str, body: ConversationDocumentsUpdate,
+                               user: dict[str, Any] = Depends(current_user)):
+    if assistant.get_conversation(user["id"], conversation_id) is None:
+        raise ApiError(404, "NOT_FOUND", "Conversa não encontrada.")
+    try:
+        items = knowledge_repo.set_conversation_documents(owner_id=user["id"],
+            conversation_id=conversation_id, conversion_ids=body.conversion_ids,
+            collection_ids=body.collection_ids)
+    except LookupError as exc:
+        raise ApiError(404, "NOT_FOUND", str(exc)) from exc
+    return {"items": items, "total": len(items)}
+
+
 @router.post("/chat/conversations/{conversation_id}/messages")
 async def chat_stream(
     conversation_id: str,
     body: ChatMessageRequest,
     user: dict[str, Any] = Depends(current_user),
 ):
+    assistant_attachments.validate_message_attachments(user["id"], conversation_id, body.attachment_ids)
     return build_chat_response(
         owner_id=user["id"], conversation_id=conversation_id, body=body
     )
@@ -193,6 +198,7 @@ def build_chat_response(
                     request_id=body.request_id,
                     collection_id=body.collection_id,
                     top_k=body.top_k,
+                    attachment_ids=body.attachment_ids,
                 ):
                     yield _sse(item)
             except asyncio.CancelledError:

@@ -24,7 +24,13 @@ set "CONTRACTS_DIR=%ROOT%\packages\contracts"
 set "WEB_INDEX=%WEB_DIR%\dist\index.html"
 
 set "VENV=%CONVERTER%\.venv"
-if defined CG_VENV_DIR set "VENV=%CG_VENV_DIR%"
+set "VENV_EXPLICIT=0"
+set "VENV_ISOLATED=0"
+set "VENV_NEW=0"
+if not defined CG_VENV_DIR goto default_venv
+set "VENV=%CG_VENV_DIR%"
+set "VENV_EXPLICIT=1"
+:default_venv
 set "PYV=%VENV%\Scripts\python.exe"
 set "STAMP_FILE=%VENV%\cg-deps.stamp"
 set "LOG=%VENV%\install.log"
@@ -95,9 +101,14 @@ echo [1/3] Ambiente Python e dependencias...
 call :venv_is_ok
 if not errorlevel 1 goto venv_ready
 if not exist "%VENV%\" goto make_venv
-echo        Ambiente existente nao funciona ou usa Python abaixo de 3.11. Recriando...
-rmdir /s /q "%VENV%" >nul 2>&1
-if exist "%VENV%\" goto err_rmdir
+if "%VENV_EXPLICIT%"=="1" goto err_invalid_explicit_venv
+echo        Ambiente compartilhado nao passou na validacao; sera preservado.
+call :select_isolated_venv
+if errorlevel 1 goto err_isolated_venv
+if not exist "%VENV%\" goto make_venv
+call :venv_is_ok
+if errorlevel 1 goto err_isolated_venv
+goto venv_ready
 
 :make_venv
 call :ensure_python
@@ -105,20 +116,34 @@ if errorlevel 1 goto err_no_python
 echo        Criando o ambiente em %VENV% ...
 "%PYEXE%" -m venv "%VENV%"
 if errorlevel 1 goto err_venv
+set "VENV_NEW=1"
 call :venv_is_ok
 if errorlevel 1 goto err_venv
 :venv_ready
 
+:deps_check
 call :hash_pyproject
 set "WANT=%PYPROJECT_HASH% %EXTRAS%"
 set "HAVE="
 if exist "%STAMP_FILE%" set /p "HAVE="<"%STAMP_FILE%"
-if not defined PYPROJECT_HASH goto install_deps
-if not "!HAVE!"=="!WANT!" goto install_deps
+if not defined PYPROJECT_HASH goto deps_stale
+if not "!HAVE!"=="!WANT!" goto deps_stale
 "%PYV%" -c "import fastapi, uvicorn, sqlalchemy, openpyxl, tzdata" >nul 2>&1
-if errorlevel 1 goto install_deps
+if errorlevel 1 goto deps_stale
 echo        Dependencias ja instaladas (pyproject.toml sem alteracoes).
 goto deps_ok
+
+:deps_stale
+if "%VENV_NEW%"=="1" goto install_deps
+if "%VENV_EXPLICIT%"=="1" goto err_explicit_venv_stale
+if "%VENV_ISOLATED%"=="1" goto err_isolated_venv_stale
+echo        Dependencias compartilhadas ausentes ou desatualizadas; nao serao alteradas.
+call :select_isolated_venv
+if errorlevel 1 goto err_isolated_venv
+if not exist "%VENV%\" goto make_venv
+call :venv_is_ok
+if errorlevel 1 goto err_isolated_venv
+goto deps_check
 
 :install_deps
 echo        Instalando dependencias. A primeira vez pode levar varios minutos...
@@ -181,9 +206,24 @@ exit /b 0
 rem ------------------------------------------------------------
 rem Erros (sempre via goto)
 rem ------------------------------------------------------------
-:err_rmdir
-echo [ERRO] Nao foi possivel remover o ambiente antigo: %VENV%
-echo        Feche processos que usem essa pasta e tente de novo.
+:err_invalid_explicit_venv
+echo [ERRO] O ambiente informado em CG_VENV_DIR nao passou na validacao: %VENV%
+echo        Ele foi preservado. Aponte CG_VENV_DIR para uma pasta nova e vazia.
+goto fail
+
+:err_explicit_venv_stale
+echo [ERRO] O ambiente CG_VENV_DIR nao corresponde as dependencias atuais: %VENV%
+echo        Ele foi preservado. Aponte CG_VENV_DIR para uma pasta nova e vazia.
+goto fail
+
+:err_isolated_venv
+echo [ERRO] O ambiente isolado nao passou na validacao: %VENV%
+echo        Ele foi preservado. Defina CG_VENV_DIR para uma pasta nova e vazia.
+goto fail
+
+:err_isolated_venv_stale
+echo [ERRO] O ambiente isolado existente nao corresponde as dependencias atuais: %VENV%
+echo        Ele foi preservado. Defina CG_VENV_DIR para uma pasta nova e vazia.
 goto fail
 
 :err_no_python
@@ -238,8 +278,20 @@ exit /b %errorlevel%
 rem Verifica se o venv responde e usa Python 3.11 ou superior.
 :venv_is_ok
 if not exist "%PYV%" exit /b 1
-"%PYV%" -c "import sys; sys.exit(0 if sys.version_info>=(3,11) else 1)" >nul 2>&1
+"%PYV%" -c "import sys, venv; sys.exit(0 if sys.version_info>=(3,11) else 1)" >nul 2>&1
 exit /b %errorlevel%
+
+rem Select a new venv location keyed by the current project requirements.
+rem Existing directories are never removed or overwritten.
+:select_isolated_venv
+call :hash_pyproject
+if not defined PYPROJECT_HASH exit /b 1
+set "VENV=%CONVERTER%\.venv-launcher-%PYPROJECT_HASH%"
+set "PYV=%VENV%\Scripts\python.exe"
+set "STAMP_FILE=%VENV%\cg-deps.stamp"
+set "LOG=%VENV%\install.log"
+set "VENV_ISOLATED=1"
+exit /b 0
 
 rem Localiza um Python >= 3.11 e define PYEXE (caminho completo).
 :find_python

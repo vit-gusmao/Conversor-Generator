@@ -11,6 +11,7 @@ from __future__ import annotations
 import csv
 import io
 from collections.abc import Callable
+from datetime import date, datetime
 from typing import Any
 
 from engine.excel.writer import _force_literal_text, sanitize_text
@@ -45,7 +46,7 @@ def _prepare_cell(value: Any, *, typed: bool) -> Any:
     """
     if value is None:
         return None
-    if isinstance(value, (int, float)) and typed:
+    if typed and isinstance(value, (int, float, date, datetime)):
         return value
     text = sanitize_text(str(value))
     clipped, _truncated = _clip(text)
@@ -88,7 +89,9 @@ def export_fields_xlsx(
         raise ExportError("EXPORT_FAILED", f"openpyxl indisponível: {exc}") from exc
 
     include_meta = bool((options.to_dict() or {}).get("include_meta_columns", False))
-    wide_headers, wide_rows = wide_table(fields, include_meta_columns=include_meta)
+    wide_headers, wide_rows = wide_table(
+        fields, include_meta_columns=include_meta, typed_values=True
+    )
     if not fields:
         warnings.append(
             {
@@ -110,7 +113,26 @@ def export_fields_xlsx(
         for cell in sheet[1]:
             cell.font = bold
         for row in wide_rows:
-            sheet.append([_prepare_cell(value, typed=False) for value in row])
+            sheet.append([_prepare_cell(value, typed=True) for value in row])
+        columns = build_field_columns(fields)
+        column_positions = {
+            (column.key, column.occurrence): index + (1 if include_meta else 0)
+            for index, column in enumerate(columns)
+        }
+        record_order_values = sorted({int(item.get("record_order") or 0) for item in fields})
+        for row_index, record_order in enumerate(record_order_values, start=2):
+            seen: dict[str, int] = {}
+            for item in fields:
+                if int(item.get("record_order") or 0) != record_order:
+                    continue
+                key = item.get("normalized_key") or ""
+                occurrence = seen.get(key, 0)
+                seen[key] = occurrence + 1
+                column = column_positions.get((key, occurrence))
+                if column is not None and item.get("number_format") and item.get("value_type") not in {
+                    "text", "code", "identifier", "competencia"
+                }:
+                    sheet.cell(row=row_index, column=column + 1).number_format = item["number_format"]
         # Formula injection guard (workbook parity): text starting with an
         # operator stays a literal string.
         for row in sheet.iter_rows(min_row=2):

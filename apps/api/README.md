@@ -21,12 +21,13 @@ parses a PDF: every conversion is delegated over HTTP to the Python engine
 ## Quick start
 
 ```bash
-cd apps/api
-npm install
-npx prisma generate
-npx prisma db push          # creates prisma/data/api.db (SQLite)
-npm run build
-npm run start:prod          # http://127.0.0.1:3000/api/v1
+npm --prefix packages/contracts ci
+npm --prefix packages/contracts run build
+npm --prefix apps/api ci
+npm --prefix apps/api run db:generate
+npm --prefix apps/api run db:push          # creates prisma/data/api.db (SQLite)
+npm --prefix apps/api run build
+npm --prefix apps/api run start:prod       # http://127.0.0.1:3000/api/v1
 ```
 
 Development:
@@ -112,6 +113,14 @@ The full list is in [`.env.example`](../../.env.example) and
 - `GET /batches/:id/events` (SSE, aggregated per batch, `Last-Event-ID` replay)
 - `GET /uploads/:id`, `GET /uploads/:id/parts`, `PUT /uploads/:id/parts/:part` (raw bytes, optional `x-part-sha256` header), `POST /uploads/:id/complete`, `DELETE /uploads/:id`
 
+**Bulk result packages**
+
+- `POST /bundles` — asynchronously create a ZIP of selected conversions or a
+  consolidated XLSX/CSV for a batch or conversion selection.
+- `GET /bundles` and `GET /bundles/:id` — list and poll package status.
+- `GET /bundles/:id/download` — stream a ready artifact; `DELETE /bundles/:id`
+  cancels/removes it. Packages are owner-scoped and expire after 24 hours.
+
 **Conversions (legacy and per-conversion)**
 
 - `POST /conversions` (multipart `file`, optional `Idempotency-Key`) → **202**. Single-shot path, subject to `UPLOAD_MAX_BYTES` and the optional `UPLOAD_MAX_PAGES`.
@@ -125,6 +134,7 @@ The full list is in [`.env.example`](../../.env.example) and
 
 - `GET /capabilities`, `GET /models/status`
 - `GET|POST /conversions/:id/exports`, `GET /conversions/:id/exports/:exportId/download`, `GET /conversions/:id/text`
+- `GET /conversions/:id/fields` — paginated preview of extracted fields (`wide` or `long` layout).
 - `GET|POST /knowledge/collections`, `DELETE /knowledge/collections/:collectionId`, `POST /knowledge/index-jobs`, `GET /knowledge/index-jobs/:jobId`
 - `GET|POST /chat/conversations`, `GET|DELETE /chat/conversations/:conversationId`, `POST /chat/conversations/:conversationId/messages` (the response streams as SSE)
 

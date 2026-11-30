@@ -4,6 +4,11 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { LocalModelsPage } from '@/pages/local-models-page';
 
+vi.mock('@/services/assistant', () => ({ getModelStatus: vi.fn() }));
+vi.mock('@/services/conversions', () => ({ getCapabilities: vi.fn() }));
+import { getModelStatus } from '@/services/assistant';
+import { getCapabilities } from '@/services/conversions';
+
 vi.mock('@/hooks/use-session', () => ({
   useEnsureSession: () => ({ ready: true }),
 }));
@@ -52,6 +57,16 @@ function renderPage() {
 describe('LocalModelsPage', () => {
   beforeEach(() => {
     setBridge(undefined);
+    vi.mocked(getCapabilities).mockResolvedValue({
+      inputs: [], outputs: [], ocr: { available: true, selected: 'MiniCPM' },
+      limits: { max_bytes: 100, max_pages: null },
+      assistant: { enabled: true, model: 'qwen3.5:9b-q4_K_M', local: true },
+    });
+    vi.mocked(getModelStatus).mockResolvedValue({
+      enabled: true, provider: 'ollama', host: '127.0.0.1', model: 'qwen3.5:9b-q4_K_M',
+      available: false, server_version: null, digest: null, context_tokens: 32768,
+      max_output_tokens: 2048, max_concurrent: 1, embedding_model: '', local: true, installed_models: [],
+    });
   });
 
   afterEach(() => {
@@ -62,6 +77,22 @@ describe('LocalModelsPage', () => {
     renderPage();
     expect(screen.getByText('Disponível no aplicativo desktop')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Testar modelos/i })).not.toBeInTheDocument();
+  });
+
+  it('shows read-only model availability and a pull instruction in the browser', async () => {
+    renderPage();
+    expect(await screen.findByText(/qwen3\.5:9b-q4_K_M/i)).toBeInTheDocument();
+    expect(screen.getByText(/ollama pull qwen3\.5:9b-q4_K_M/i)).toBeInTheDocument();
+    expect(screen.getByText(/estado do modelo de layout não é publicado/i)).toBeInTheDocument();
+  });
+
+  it('blocks profile application when reading the desktop profile fails', async () => {
+    const bridge = makeBridge({ readRuntimeProfile: vi.fn().mockRejectedValue(new Error('perfil inacessível')) });
+    setBridge(bridge);
+    renderPage();
+    expect(await screen.findByText(/não foi possível ler o perfil local/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Aplicar perfil' })).toBeDisabled();
+    expect(bridge.applyRuntimeProfile).not.toHaveBeenCalled();
   });
 
   it('shows the diagnostics returned by the desktop bridge', async () => {

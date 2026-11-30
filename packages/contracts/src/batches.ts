@@ -7,6 +7,7 @@
  */
 
 import type { ConversionOptionsV2, NormalizedConversionOptions, OutputFormat } from './options';
+import { z } from 'zod';
 
 /** Lifecycle of the container itself. */
 export const BATCH_STATUSES = [
@@ -87,6 +88,11 @@ export interface BatchSummary {
   batch_id: string;
   status: BatchStatus;
   client_batch_key: string;
+  /** Human-readable queue label; optional on older persisted batches. */
+  name?: string | null;
+  /** Consolidated export settings applied when the sealed batch finishes. */
+  options?: BatchOptions;
+  auto_seal?: boolean;
   counts: BatchCounts;
   progress: BatchProgress;
   created_at: string;
@@ -144,13 +150,33 @@ export interface BatchEvent {
 
 export interface CreateBatchRequest {
   client_batch_key: string;
+  name?: string;
+  options?: BatchOptions;
+  auto_seal?: boolean;
 }
+
+export interface BatchOptions {
+  consolidate?: {
+    enabled: boolean;
+    format: 'xlsx' | 'csv';
+    one_row_per_document?: boolean;
+  };
+}
+
+export const BatchOptionsSchema = z.object({
+  consolidate: z.object({
+    enabled: z.boolean(),
+    format: z.enum(['xlsx', 'csv']),
+    one_row_per_document: z.boolean().optional(),
+  }).strict().optional(),
+}).strict();
 
 export interface SealBatchResponse {
   batch_id: string;
   status: BatchStatus;
   sealed_at: string;
   message: string;
+  consolidated_bundle_id?: string | null;
 }
 
 export interface RegisterBatchItemRequest {

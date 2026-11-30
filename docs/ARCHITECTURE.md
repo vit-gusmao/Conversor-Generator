@@ -59,7 +59,7 @@ motor e o motor não escreve no banco do gateway.
 | `Batch`, `BatchItem`, `UploadSession`, `UploadPart`, `BatchEvent` | `audit_events`, `audit_issues`, `validation_results`, `coverage_rows` | `public_batches`, `public_batch_items`, `public_upload_sessions`, `public_upload_parts`, `public_batch_events` |
 | | `engine_usage`, `stage_timings`, `artifacts`, `export_artifacts` | `idempotency_keys` (do fluxo público) |
 | | `page_checkpoints`, `run_checkpoints`, `engine_jobs` | |
-| | `knowledge_collections`, `knowledge_chunks`, `knowledge_index_jobs`, `conversations`, `chat_messages` | |
+| | `knowledge_collections`, `collection_documents`, `conversation_documents`, `chat_attachments`, `assistant_map_cache`, `conversations`, `chat_messages` | |
 
 Em `full` o gateway lê a auditoria pela API interna do motor e a repassa ao
 navegador. As tabelas `public_*` só recebem escrita quando as rotas públicas do
@@ -144,8 +144,7 @@ services/converter/
     streaming/    leitura e escrita em fluxo para documentos grandes
   exports/        TXT, CSV, ZIP (base, registry, text_plan, text_writer, csv_writer)
   ingestion/      entrada de imagens (base, registry, image_input, image_pipeline)
-  knowledge/      RAG: chunker, indexer, retrieval, repository
-  assistant/      assistente local: service, ollama_client
+  assistant/      assistente local: documentos selecionados/anexados, janelas de contexto, citações e Ollama
   audit/          events, coverage, evidence, manifest
   models/         document.py (IR), db.py (SQLAlchemy)
   repositories/   conversion_repository, checkpoint_repository
@@ -154,6 +153,14 @@ services/converter/
   worker/         celery_app, celery_tasks, tasks, cli
   migrations/     Alembic (versions/)
   tests/          suíte pytest
+
+O chat aceita anexos por conversa. Texto extraído de PDFs e imagens entra no
+contexto documental e mantém citações por página; na mensagem que anexou uma
+imagem, até quatro originais prontos e pertencentes ao dono são enviados ao
+Ollama em `messages[].images`, após conversão para RGB e redução do maior lado
+a 1536 px. `ASSISTANT_SEND_IMAGES=false` desativa somente esse envio visual; o
+texto extraído continua no contexto. `ASSISTANT_CONTEXT_TOKENS` usa 4096 por
+padrão (aceita 1024–32768), mantendo orçamento por janela para documentos longos.
 
 apps/api/src/
   auth/           identidade de dispositivo, guards, JWT
@@ -251,30 +258,24 @@ diretamente (`runtime/db_migrate.py`), nesta ordem:
 
 Nos ambientes de desenvolvimento e no compose, a cadeia de migrações Alembic
 (`services/converter/migrations/versions/`) é a referência. A revisão-cabeça
-atual é `d5e0a7c31b92` (ver [DATABASE.md](DATABASE.md)).
+atual é `e4b7a2c9d601` (ver [DATABASE.md](DATABASE.md)).
 
-## Automação, indexação e recuperação
+## Automação e documentos de origem
 
 - O loop de automação (`automation/loop.py`) roda em um processo: no standalone,
   quando `AUTOMATION_EXECUTOR_ENABLED=true`; no modo full, no serviço
   `python -m automation.cli`. Cada ciclo cria ocorrências, reivindica as
-  pendentes, avança as que estão em execução e despacha os jobs de indexação.
-- Job de indexação é linha com lease de 120 s e `fence`. Cada reivindicação
-  incrementa o fence. `heartbeat` renova o lease. A gravação final exige o fence
-  atual, então um worker cujo lease foi retomado não sobrescreve a tentativa mais
-  nova. `recover` devolve à fila os jobs `running` com lease vencido ou sem lease.
-- Na inicialização, o loop reconcilia ocorrências abandonadas (evento
-  `LEASE_RECOVERED`) e recupera os jobs de indexação órfãos.
+  pendentes, avança as que estão em execução e despacha conversões de origem.
+- As ocorrências de agenda usam lease e `fence`; cada reivindicação incrementa
+  o fence e `heartbeat` renova o lease. Uma tentativa antiga não pode publicar
+  depois que outra reivindica a mesma ocorrência. Na inicialização, o loop
+  reconcilia ocorrências abandonadas com o evento `LEASE_RECOVERED`.
 
-## Recuperação da geração ativa (RAG)
-
-- Cada fonte tem uma cabeça (`source_knowledge_heads`) que aponta para a geração
-  de índice vigente (`index_generation`). A troca de geração é uma comparação e
-  troca: só avança se o número observado antes da indexação ainda for o atual.
-  Um escritor atrasado não sobrescreve uma geração mais nova.
-- A busca lê somente os trechos da geração ativa. Gerações substituídas ou não
-  confirmadas não aparecem nos resultados. Se uma indexação falha, a cabeça
-  continua apontando para a última geração boa.
+As coleções de documentos agrupam conversões concluídas para seleção como
+contexto do assistente. `source_knowledge_heads` guarda a conversão ativa e a
+geração de cada arquivo importado; uma atualização condicional impede que um
+importador atrasado reponha uma versão mais antiga. Esse controle de versão
+acompanha os documentos e não é um índice de busca.
 
 ## Checkpoints por página
 

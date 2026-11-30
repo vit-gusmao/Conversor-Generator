@@ -36,6 +36,7 @@ class JobLease:
     fence: int
     attempt: int
     payload_ref: str | None
+    job_type: str = "conversion"
 
 
 @dataclass(slots=True)
@@ -71,6 +72,7 @@ class JobRepository:
         run_id: str,
         *,
         unit_key: str = "document",
+        job_type: str = "conversion",
         payload_ref: str | None = None,
         available_at: datetime | None = None,
     ) -> JobReceipt:
@@ -93,6 +95,7 @@ class JobRepository:
                     existing.lease_until = None
                     existing.last_error = None
                     existing.payload_ref = payload_ref or existing.payload_ref
+                    existing.job_type = job_type
                     session.commit()
                     return JobReceipt(existing.id, run_id, unit_key, existing.state, created=False)
                 return JobReceipt(existing.id, run_id, unit_key, existing.state, created=False)
@@ -100,6 +103,7 @@ class JobRepository:
             job = EngineJobRow(
                 run_id=run_id,
                 unit_key=unit_key,
+                job_type=job_type,
                 state="queued",
                 available_at=available_at or utcnow(),
                 payload_ref=payload_ref,
@@ -129,6 +133,7 @@ class JobRepository:
         self,
         worker_id: str,
         *,
+        job_type: str | None = None,
         now: datetime | None = None,
         lease_seconds: int = LEASE_SECONDS,
     ) -> JobLease | None:
@@ -137,7 +142,7 @@ class JobRepository:
         deadline = moment + timedelta(seconds=lease_seconds)
         session = get_session_factory()()
         try:
-            candidates = session.execute(
+            query = (
                 select(
                     EngineJobRow.id,
                     EngineJobRow.state,
@@ -158,7 +163,10 @@ class JobRepository:
                 )
                 .order_by(EngineJobRow.available_at, EngineJobRow.id)
                 .limit(10)
-            ).all()
+            )
+            if job_type is not None:
+                query = query.where(EngineJobRow.job_type == job_type)
+            candidates = session.execute(query).all()
         finally:
             session.close()
 
@@ -184,6 +192,7 @@ class JobRepository:
                     fence=int(row.fence),
                     attempt=int(row.attempt),
                     payload_ref=row.payload_ref,
+                    job_type=str(row.job_type or "conversion"),
                 )
             finally:
                 session.close()
@@ -284,7 +293,11 @@ class JobRepository:
         try:
             result = session.execute(
                 update(EngineJobRow)
-                .where(EngineJobRow.id == job_id, EngineJobRow.fence == fence)
+                .where(
+                    EngineJobRow.id == job_id,
+                    EngineJobRow.fence == fence,
+                    EngineJobRow.state.in_(("leased", "running")),
+                )
                 .values(
                     state="done",
                     payload_ref=result_ref,
@@ -314,7 +327,11 @@ class JobRepository:
                 values["available_at"] = moment + timedelta(seconds=retry_in)
             result = session.execute(
                 update(EngineJobRow)
-                .where(EngineJobRow.id == job_id, EngineJobRow.fence == fence)
+                .where(
+                    EngineJobRow.id == job_id,
+                    EngineJobRow.fence == fence,
+                    EngineJobRow.state.in_(("leased", "running")),
+                )
                 .values(**values)
             )
             session.commit()
@@ -380,6 +397,53 @@ class JobRepository:
                 select(Run.cancel_requested_at).where(Run.id == run_id)
             ).scalar_one_or_none()
             return run is not None
+        finally:
+            session.close()
+
+    def cancel_job(self, job_id: int) -> bool:
+        """Cancel one queue unit without affecting its parent conversion run."""
+        session = get_session_factory()()
+        try:
+            moment = utcnow()
+            result = session.execute(
+                update(EngineJobRow)
+                .where(EngineJobRow.id == job_id, EngineJobRow.state.in_(("queued", "leased", "running")))
+                .values(
+                    state="cancelled",
+                    cancel_requested_at=func.coalesce(EngineJobRow.cancel_requested_at, moment),
+                    lease_owner=None,
+                    lease_until=None,
+                    updated_at=moment,
+                )
+            )
+            session.commit()
+            return result.rowcount == 1
+        finally:
+            session.close()
+
+    def job_cancel_requested(self, job_id: int, fence: int) -> bool:
+        session = get_session_factory()()
+        try:
+            row = session.execute(
+                select(EngineJobRow.cancel_requested_at).where(
+                    EngineJobRow.id == job_id,
+                    EngineJobRow.fence == fence,
+                )
+            ).first()
+            return row is None or row[0] is not None
+        finally:
+            session.close()
+
+    def owns_lease(self, job_id: int, fence: int) -> bool:
+        session = get_session_factory()()
+        try:
+            row = session.execute(
+                select(EngineJobRow.state).where(
+                    EngineJobRow.id == job_id,
+                    EngineJobRow.fence == fence,
+                )
+            ).scalar_one_or_none()
+            return row in {"leased", "running"}
         finally:
             session.close()
 

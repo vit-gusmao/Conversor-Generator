@@ -51,6 +51,12 @@ npm-debug.log*
 /work/
 /study/
 /stress/
+/pdfs/
+/upgrades/
+/homologacao-corpus/
+/.tmp-p5-live-smoke*/
+/packages/contracts/dist-cjs/
 
 # desktop packaging output (electron-builder / staging)
 /apps/desktop/release*/
+/apps/desktop/.release-staging/

@@ -19,6 +19,8 @@ import { UploadItemList } from '@/components/upload-item-list';
 import { useEnsureSession } from '@/hooks/use-session';
 import { useConversions } from '@/hooks/use-conversions';
 import { useSettings } from '@/hooks/use-settings';
+import { useCapabilities } from '@/hooks/use-capabilities';
+import { ConversionOptionsPanel } from '@/components/conversion-options-panel';
 import {
   ACCEPTED_DOCUMENT_ACCEPT,
   DEFAULT_MAX_UPLOAD_BYTES,
@@ -29,7 +31,7 @@ import { formatBytes, formatNumber, formatRelative } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { toast } from '@/stores/ui';
 import { useUploadQueue } from '@/stores/upload-queue';
-import { defaultConversionOptions } from '@pdf2x/contracts';
+import { defaultConversionOptions, defaultSpreadsheetOptions, type ConversionOptionsV2, type ConversionOptionsV3 } from '@pdf2x/contracts';
 import {
   cancelTransfer,
   newClientKey,
@@ -59,7 +61,7 @@ const FEATURES = [
 ] as const;
 
 export function HomePage() {
-  useEnsureSession();
+  const session = useEnsureSession();
   const navigate = useNavigate();
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -67,14 +69,25 @@ export function HomePage() {
   const enqueueFiles = useUploadQueue((state) => state.enqueueFiles);
   const removeItem = useUploadQueue((state) => state.removeItem);
   const setItemState = useUploadQueue((state) => state.setItemState);
+  const setFile = useUploadQueue((state) => state.setFile);
+  const reorderItems = useUploadQueue((state) => state.reorderItems);
+  const setOptionsForQueued = useUploadQueue((state) => state.setOptionsForQueued);
   const clearFinished = useUploadQueue((state) => state.clearFinished);
 
   const [invalidFiles, setInvalidFiles] = useState<string[]>([]);
   const [sendError, setSendError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [dragging, setDragging] = useState(false);
+  const [conversionOptions, setConversionOptions] = useState<ConversionOptionsV2>(defaultConversionOptions('pdf'));
+  const [spreadsheetOptions, setSpreadsheetOptions] = useState<ConversionOptionsV3>(defaultSpreadsheetOptions());
+  const [batchName, setBatchName] = useState('');
+  const [autoSeal, setAutoSeal] = useState(true);
+  const [consolidate, setConsolidate] = useState(false);
+  const [consolidatedFormat, setConsolidatedFormat] = useState<'xlsx' | 'csv'>('xlsx');
+  const [oneRowPerDocument, setOneRowPerDocument] = useState(false);
 
   const settings = useSettings();
+  const capabilities = useCapabilities();
   const recent = useConversions({ page: 1, page_size: 5 });
 
   const uploadCapabilities = settings.data?.upload;
@@ -86,6 +99,7 @@ export function HomePage() {
     : (settings.data?.max_upload_bytes ?? DEFAULT_MAX_UPLOAD_BYTES);
 
   const total = items.length;
+  const sendableItemCount = items.filter((item) => ['queued', 'failed', 'cancelled'].includes(item.state) && item.file).length;
   const queuedCount = items.filter((item) => item.state === 'queued').length;
   const uploadingCount = items.filter((item) => item.state === 'uploading').length;
   const uploadedCount = items.filter((item) => item.state === 'uploaded').length;
@@ -111,6 +125,11 @@ export function HomePage() {
     for (const candidate of candidates) {
       const result = validateDocumentFile(candidate, { maxBytes: validationMaxBytes });
       if (result.ok) {
+        const isSpreadsheet = /\.(xlsx|csv)$/i.test(candidate.name);
+        if (isSpreadsheet && capabilities.data?.features?.spreadsheet_input !== true) {
+          problems.push(`${candidate.name}: a entrada de planilhas está desativada ou não foi confirmada pela API.`);
+          continue;
+        }
         accepted.push(candidate);
       } else {
         problems.push(`${candidate.name}: ${result.message ?? 'arquivo não suportado.'}`);
@@ -118,18 +137,14 @@ export function HomePage() {
     }
 
     if (accepted.length > 0) {
-      enqueueFiles(accepted, defaultConversionOptions('pdf'));
+      enqueueFiles(accepted, conversionOptions, spreadsheetOptions);
     }
     setInvalidFiles(problems);
     setSendError(null);
   }
 
-  async function handleSend() {
-    if (sending || total === 0) return;
-
-    const sendable = items.filter(
-      (item) => item.state === 'queued' || item.state === 'uploading' || item.state === 'failed',
-    );
+  async function submitItems(sendable: typeof items, clearOnSuccess: boolean) {
+    if (sending || sendable.length === 0) return;
     const missingFile = items.filter((item) => item.state === 'needs_reselection');
 
     if (sendable.length === 0) {
@@ -161,11 +176,25 @@ export function HomePage() {
     try {
       const result = await startBatch({
         items: transferItems,
+        batch: {
+          name: batchName.trim() || undefined,
+          auto_seal: autoSeal,
+          options: { consolidate: { enabled: consolidate, format: consolidatedFormat, one_row_per_document: oneRowPerDocument } },
+        },
         clientBatchKey,
         onItemPatch: (clientItemId, patch) => setItemState(clientItemId, patch),
       });
 
-      clearFinished();
+      if (result.failures.length === sendable.length) {
+        setSendError('Todos os arquivos falharam no envio. Corrija os itens e tente novamente.');
+        toast({
+          title: 'Nenhum arquivo enviado',
+          description: `${result.failures.length} arquivo(s) falharam.`,
+          variant: 'error',
+        });
+        return;
+      }
+      if (clearOnSuccess) clearFinished();
 
       if (result.failures.length > 0) {
         toast({
@@ -180,6 +209,9 @@ export function HomePage() {
           variant: 'success',
         });
       }
+      if (result.sealError) {
+        toast({ title: 'Envio concluído; o lote não foi selado automaticamente', description: result.sealError, variant: 'warning' });
+      }
 
       navigate(`/batches/${result.batchId}`);
     } catch (cause) {
@@ -189,6 +221,35 @@ export function HomePage() {
     } finally {
       setSending(false);
     }
+  }
+
+  function handleSend() {
+    if (sending || total === 0) return;
+    const sendable = items.filter((item) => ['queued', 'failed', 'cancelled'].includes(item.state));
+    void submitItems(sendable, true);
+  }
+
+  function retryItem(clientItemId: string) {
+    const item = items.find((candidate) => candidate.clientItemId === clientItemId);
+    if (!item) return;
+    if (!item.file) {
+      setItemState(clientItemId, {
+        state: 'needs_reselection',
+        error: 'Selecione o arquivo para tentar novamente.',
+      });
+      return;
+    }
+    void submitItems([item], false);
+  }
+
+  function updateConversionOptions(next: ConversionOptionsV2) {
+    setConversionOptions(next);
+    setOptionsForQueued(next, spreadsheetOptions);
+  }
+
+  function updateSpreadsheetOptions(next: ConversionOptionsV3) {
+    setSpreadsheetOptions(next);
+    setOptionsForQueued(conversionOptions, next);
   }
 
   return (
@@ -210,8 +271,50 @@ export function HomePage() {
           </p>
         </div>
 
+        {session.status === 'error' ? (
+          <Alert variant="error" title="Não foi possível iniciar sua sessão">
+            <div className="flex flex-wrap items-center gap-3">
+              <span>{session.error ?? 'A API não criou a sessão anônima.'}</span>
+              <Button variant="secondary" onClick={() => void session.retry()}>Tentar de novo</Button>
+            </div>
+          </Alert>
+        ) : null}
+
+        {capabilities.data?.features?.spreadsheet_input === false ? (
+          <Alert variant="warning" title="Entrada de planilhas desativada">
+            A API atual não aceita arquivos XLSX ou CSV. PDFs e imagens continuam disponíveis.
+          </Alert>
+        ) : null}
+
+        <ConversionOptionsPanel
+          value={conversionOptions}
+          onChange={updateConversionOptions}
+          spreadsheetValue={spreadsheetOptions}
+          onSpreadsheetChange={updateSpreadsheetOptions}
+          disabled={sending}
+        />
+
+        {sendableItemCount >= 2 ? (
+          <Card className="mx-auto max-w-3xl text-left">
+            <CardContent className="grid gap-3 p-4 sm:grid-cols-2">
+              <label className="space-y-1 text-sm font-medium sm:col-span-2">
+                Nome do lote
+                <input value={batchName} onChange={(event) => setBatchName(event.target.value)} maxLength={160} placeholder="Ex.: notas fiscais de novembro" className="mt-1 w-full rounded-lg border border-border bg-surface-2 px-3 py-2 font-normal text-foreground" />
+              </label>
+              <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={autoSeal} onChange={(event) => setAutoSeal(event.target.checked)} />Selar automaticamente ao terminar os envios</label>
+              <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={consolidate} onChange={(event) => setConsolidate(event.target.checked)} />Gerar um único Excel ao final</label>
+              {consolidate ? <>
+                <label className="space-y-1 text-sm">Formato consolidado<select value={consolidatedFormat} onChange={(event) => setConsolidatedFormat(event.target.value as 'xlsx' | 'csv')} className="mt-1 block w-full rounded-lg border border-border bg-surface-2 px-3 py-2"><option value="xlsx">Excel (.xlsx)</option><option value="csv">CSV (.csv)</option></select></label>
+                <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={oneRowPerDocument} onChange={(event) => setOneRowPerDocument(event.target.checked)} />Uma linha por documento</label>
+                <p className="text-xs text-muted sm:col-span-2">Cada documento continua com seus próprios arquivos. O Excel único será um arquivo adicional quando todos terminarem.</p>
+              </> : null}
+            </CardContent>
+          </Card>
+        ) : null}
+
         <div
           data-testid="home-dropzone"
+          role="region"
           aria-label="Área para arrastar arquivos"
           onDragOver={(event) => {
             event.preventDefault();
@@ -328,15 +431,23 @@ export function HomePage() {
             <UploadItemList
               items={items}
               onRemove={removeItem}
-              onRetry={(clientItemId) =>
-                setItemState(clientItemId, { state: 'queued', error: undefined })
-              }
+              onRetry={retryItem}
+              onReselect={(clientItemId, file) => {
+                const validation = validateDocumentFile(file, { maxBytes: validationMaxBytes });
+                if (!validation.ok) {
+                  setItemState(clientItemId, { error: validation.message ?? 'Arquivo inválido.' });
+                  return;
+                }
+                setFile(clientItemId, file);
+              }}
+              busy={sending}
+              onReorder={reorderItems}
               onCancel={(clientItemId) => {
                 // Aborts the in-flight or waiting transfer; the cancelled state is kept.
                 cancelTransfer(clientItemId);
                 setItemState(clientItemId, { state: 'cancelled' });
               }}
-              emptyMessage="A fila está vazia. Adicione PDFs ou imagens para começar."
+              emptyMessage="A fila está vazia. Adicione PDFs, imagens ou planilhas para começar."
             />
 
             <p className="text-[11px] text-muted-2">

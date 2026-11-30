@@ -13,9 +13,10 @@ import { useScheduleActions, useSchedules } from '@/hooks/use-schedules';
 import { useSources } from '@/hooks/use-sources';
 import { explainError } from '@/lib/errors';
 import { formatDateTime } from '@/lib/format';
-import { MISFIRE_LABELS, OVERLAP_LABELS, RUN_STATE_LABELS, ruleLabel } from '@/lib/schedule-labels';
+import { MISFIRE_LABELS, OVERLAP_LABELS, ruleLabel } from '@/lib/schedule-labels';
 import { createIntentKeys } from '@/lib/intent-keys';
 import { toast } from '@/stores/ui';
+import { PauseBanner } from '@/components/automation/pause-banner';
 
 export function SchedulesPage() {
   useEnsureSession();
@@ -30,13 +31,14 @@ export function SchedulesPage() {
 
   return (
     <div className="space-y-6">
+      <PauseBanner />
       <PageHeader
-        title="Agendamentos"
-        description="Importações recorrentes executadas no computador/servidor que roda o conversor."
+        title="Automações de pasta"
+        description="Pastas autorizadas, formatos de saída e gatilhos executados pelo runtime do conversor."
         actions={
           <Button asChild size="sm">
-            <Link to="/schedules/new">
-              <Plus className="mr-1 h-4 w-4" aria-hidden /> Nova agenda
+            <Link to="/automations/new">
+              <Plus className="mr-1 h-4 w-4" aria-hidden /> Nova automação
             </Link>
           </Button>
         }
@@ -210,9 +212,6 @@ export function SchedulesPage() {
           setPendingArchive(null);
         }}
       />
-      <p className="text-xs text-muted">
-        Estados conhecidos: {Object.values(RUN_STATE_LABELS).join(' · ')}
-      </p>
     </div>
   );
 }

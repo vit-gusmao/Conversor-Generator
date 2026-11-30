@@ -717,18 +717,17 @@ def test_conversion_events_honor_the_device_cookie(api_client, pdf_paths):
 
 
 # --------------------------------------------------------------------------- #
-# AU1-31 knowledge search rejects a non-integer top_k with a 400
+# Legacy RAG search was removed in P5; callers use direct chat instead.
 # --------------------------------------------------------------------------- #
 
 
-def test_knowledge_search_rejects_a_non_integer_top_k(api_client):
+def test_legacy_knowledge_search_route_is_removed(api_client):
     response = api_client.post(
         "/api/v1/knowledge/search",
         json={"query": "contrato", "top_k": "abc"},
         headers=_h("dev_knowledge_topk"),
     )
-    assert response.status_code == 400, response.text
-    assert response.json()["error"]["code"] == "INVALID_OPTION"
+    assert response.status_code in {404, 405}, response.text
 
 
 # --------------------------------------------------------------------------- #
@@ -736,18 +735,23 @@ def test_knowledge_search_rejects_a_non_integer_top_k(api_client):
 # --------------------------------------------------------------------------- #
 
 
-def test_internal_pause_without_an_owner_is_rejected(api_client):
+def test_internal_pause_without_an_owner_pauses_globally(api_client):
     response = api_client.post("/internal/v1/automation/pause", headers=INTERNAL)
-    assert response.status_code == 400, response.text
-    assert response.json()["error"]["code"] == "INVALID_PAYLOAD"
+    assert response.status_code == 200, response.text
+    assert response.json() == {"paused": True}
+    status = api_client.get("/internal/v1/automation/status", headers=INTERNAL)
+    assert status.json()["paused"] is True
+    assert api_client.post("/internal/v1/automation/resume", headers=INTERNAL).json() == {"paused": False}
 
 
-def test_internal_pause_with_an_owner_is_scoped(api_client):
+def test_internal_pause_with_an_owner_still_uses_global_setting(api_client):
     owner = f"usr_pause_{uuid.uuid4().hex[:10]}"
     response = api_client.post(
         "/internal/v1/automation/pause", headers={**INTERNAL, "x-owner-id": owner}
     )
     assert response.status_code == 200, response.text
-    assert response.json()["paused"] == 0
+    assert response.json()["paused"] is True
+    assert api_client.get("/internal/v1/automation/status", headers=INTERNAL).json()["paused"] is True
+    assert api_client.post("/internal/v1/automation/resume", headers=INTERNAL).json() == {"paused": False}
 
 

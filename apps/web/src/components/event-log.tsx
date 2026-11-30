@@ -8,10 +8,10 @@ import { STAGE_LABELS } from '@/lib/labels';
 import { cn } from '@/lib/utils';
 
 const EVENT_TONE: Record<string, string> = {
-  issue: 'text-[#ffe08a]',
-  failed: 'text-[#ffb4b4]',
-  decision: 'text-[#c4b5fd]',
-  completed: 'text-[#8ef0cd]',
+  issue: 'text-warning',
+  failed: 'text-danger',
+  decision: 'text-info',
+  completed: 'text-success',
 };
 
 export function EventLog({

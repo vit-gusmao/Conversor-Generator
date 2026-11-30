@@ -28,75 +28,55 @@ mostrado na interface.
 
 ## Fase 02 — Inspecionar páginas e regiões
 
-`engine/extraction/native_text.py`, `engine/layout/regions.py`
-
-Classificação **por página** (nunca do documento inteiro): `native`, `scan`,
-`hybrid`, `image`, `empty`. Cada página informa fonte de texto, caracteres
-nativos, caracteres de OCR, imagens e cobertura de imagem.
-
-`/Rotate` é resolvido antes de qualquer extração: pypdf aplica a rotação ao
-conteúdo (`transfer_rotation_to_content`) e o motor trabalha em coordenadas
-visuais. Isso elimina uma classe inteira de bugs de ordenação.
+`engine/hybrid/page_processor.py`, `engine/extraction/native_text.py` e
+`engine/layout/regions.py` trabalham por página. `/Rotate` é aplicado à cópia de
+trabalho antes da leitura. A classificação continua registrando fonte textual,
+caracteres, imagens e cobertura por página.
 
 ## Fase 03 — Extrair texto nativo
 
-- palavras com `bbox`, fonte, tamanho, direção, página e motor;
-- qualidade da camada textual: caracteres de substituição, caracteres de
-  controle, texto invisível (cor branca), fonte minúscula, palavras coladas,
-  duplicação por sobreposição;
-- `score < 0.55` dispara a rota de OCR seletivo.
+Cada página é lida pelo pdfplumber e PyMuPDF. As palavras são reconciliadas em
+coordenadas de pontos, mantendo origem, fonte e indícios de glifos inválidos.
+Essa camada serve para comparar e posicionar o OCR; texto nativo bom não elimina
+a leitura visual.
 
-## Fase 04 — OCR (somente quando necessário)
+## Fase 04 — OCR híbrido obrigatório
 
-`engine/ocr/*`
+`engine/hybrid/page_processor.py` executa em **toda página PDF**: leitura nativa
+dupla, render PyMuPDF, extração de imagens embutidas, detecção PP-DocLayoutV3,
+planejamento de regiões/tiles, OCR MiniCPM e fusão por região. A configuração
+`ocr.enabled=false` ou `OCR_VLM_ENABLED=false` falha explicitamente com
+`HYBRID_REQUIRED`; ausência de PyMuPDF, layout, Ollama ou MiniCPM também falha
+com código específico. Não há fallback silencioso para Tesseract/RapidOCR.
 
-1. rasterização por `pypdfium2` (DPI configurável, com limite de pixels);
-2. orientação: a projeção de tinta indica página deitada; as duas direções
-   (90°/270°) são lidas e vence a que produz **geometria medida** (faixas de tinta
-   1:1 com as linhas reconhecidas). A rotação corrige as coordenadas de volta ao
-   espaço da página original — girar a imagem sem remapear colocava cada palavra
-   fora da página. Sem geometria medida, a página é lida na orientação original;
-3. pré-processamento adaptativo com OpenCV — deskew, CLAHE, denoise,
-   limiarização adaptativa — sempre preservando a imagem original. O raster
-   **original** é o que vai ao motor (a geometria depende dele); a versão
-   melhorada é apenas fallback de reconhecimento;
-4. motor, na ordem de preferência: **MiniCPM-OCR (híbrido por região)** (VLM local via Ollama, GPU) →
-   RapidOCR → Tesseract (`--psm 6` página, `--psm 7` linha/célula);
-5. geometria: as faixas de linha saem da projeção de tinta; a posição x de cada
-   palavra sai da **tinta da própria linha** (merge/split de trechos quando a
-   contagem divergir). Sem isso a linha era distribuída por proporção e as
-   colunas nunca alinhavam;
-6. coordenadas convertidas de pixels para pontos;
-7. reconciliação: palavra de OCR que duplica texto nativo no mesmo lugar é
-   descartada; texto nativo válido nunca é substituído por OCR — exceto quando a
-   camada nativa é **invisível** (`3 Tr`/`7 Tr`) e há imagem: aí o OCR visual
-   prevalece, porque é o que o leitor vê;
-8. **sem motor instalado**, a região é registrada como não reconhecida e a
-   página falha de forma explícita. Nenhum caractere é inventado;
-9. legibilidade: glifos com menos de ~6 px de altura geram a issue
-   `OCR_LOW_LEGIBILITY` — o texto é exportado, mas a auditoria diz que a fonte
-   não era legível o suficiente para confiar palavra por palavra.
+O MiniCPM recebe PNGs por `/api/chat` em `OCR_VLM_HOST:OCR_VLM_PORT`; os prompts
+são `Text Recognition:`, `Table Recognition:` e `Formula Recognition:`. O OCR
+inclui regiões com texto nativo e imagens embutidas. O alinhador ancora palavras
+casadas na geometria nativa e a fusão registra `agree`, `mixed`, `ocr_only` e
+outras decisões na auditoria.
 
-### Motores locais
+O layout usa ONNX Runtime quando disponível. Se a versão Python não tiver um
+wheel compatível, `LAYOUT_BACKEND=auto` tenta Transformers + PyTorch; esse
+backend precisa do extra `layout-dev` (Transformers, PyTorch e torchvision) e
+pode ser CPU-only e mais lento. Em ambos os casos o diretório do modelo
+PP-DocLayoutV3 precisa passar pela validação de manifesto. Em máquina com GPU,
+Ollama decide o offload do MiniCPM; confirme o processador real com `ollama ps`.
+O Python 3.15 não tem wheel compatível de ONNX Runtime nesta configuração, então
+`auto` usa Transformers quando o extra `layout-dev` está instalado. A exportação
+ONNX do checkpoint oficial e o checker de paridade foram executados em fixtures:
+20/20 imagens tiveram labels e ordem correspondentes, com IoU médio de
+0,984963. O runtime ONNX também passou inferência sintética congelada. O arquivo
+de modelo continua externo ao bundle Web: prepare-o e instale-o pelo CLI antes
+de converter PDFs.
 
-Quatro caminhos de OCR são possíveis. A escolha é feita em
-`engine/ocr/engines.py` (`get_engine`): `CONVERTER_OCR_ENGINE` (`minicpm-ocr`,
-`rapidocr` ou `tesseract`) coloca o motor pedido na frente da ordem. Sem essa
-variável, a ordem é MiniCPM-OCR (híbrido por região) → RapidOCR → Tesseract, e vale o primeiro disponível.
-Se nenhum estiver disponível, entra o `NullEngine` e a página falha de forma
-explícita.
-
-| Motor | Onde roda | Requisito | Observação |
-| --- | --- | --- | --- |
-| MiniCPM-OCR (híbrido por região) | Ollama em `OCR_VLM_HOST:OCR_VLM_PORT` (padrão `127.0.0.1:11434`), modelo `OCR_VLM_MODEL` (`openbmb/minicpm-ocr1.0:f16`) | Ollama no ar com o modelo instalado (`ollama pull openbmb/minicpm-ocr1.0:f16`) | a GPU é usada pelo próprio Ollama quando há VRAM (`ollama ps` mostra `100% GPU`). O motor fala direto com o Ollama por `/api/chat` |
-| RapidOCR | CPU, via onnxruntime (`rapidocr_onnxruntime`) | extra `ocr` do pacote (`pip install -e ".[ocr]"`) | não vem na imagem do motor, porque o extra `full` não o inclui |
-| Tesseract | binário local, chamado pelo pytesseract | `tesseract-ocr` no sistema; `TESSERACT_CMD` se não estiver no `PATH` | idiomas fixos `por+eng` em `engine/ocr/engines.py`. Não há variável de idioma: a chave `ocr.languages` não existe no código. A imagem do motor traz `tesseract-ocr-por` |
-| NullEngine | — | nenhum | sem motor, a região é registrada como não reconhecida (`OCR_UNAVAILABLE`); nada é inventado |
-
-**Docling** (opcional, extra `docling`, para Python abaixo de 3.13) fornece só a
-estrutura de tabela; os caracteres continuam vindo do texto nativo ou do OCR. A
-biblioteca Docling baixa seus modelos no primeiro uso. O adapter deste repositório
-não controla esse download (comportamento da biblioteca, não verificado aqui).
+O modelo MiniCPM deve estar instalado (`ollama pull
+openbmb/minicpm-ocr1.0:f16`). Instale os arquivos preparados do layout com
+`pdf2x models install-layout --from-dir <pasta-do-modelo>`. O preflight barra a
+conversão quando qualquer dependência estiver ausente. O coordenador serializa
+OCR e assistente quando ambos usam o mesmo processo do conversor. Cada chamada
+envia `keep_alive=0` e descarrega o modelo após a resposta. Se API e worker
+forem processos distintos, configure `OLLAMA_MAX_LOADED_MODELS=1` no processo
+do Ollama para impor o limite global de modelos residentes.
 
 ### Grid que é formulário, não tabela
 
@@ -123,30 +103,13 @@ desfocado, banda de tinta única) e cada linha mantém sua própria caixa como
 proveniência. Valores não são reescritos: só as fronteiras de célula são
 inferidas.
 
-### Motor MiniCPM-OCR (híbrido por região)
+### MiniCPM-OCR e layout
 
-`engine/ocr/minicpm.py` integra o modelo `openbmb/minicpm-ocr1.0:f16` servido pelo Ollama
-(endpoint nativo `/api/generate`, o recomendado pelo repositório oficial). O
-processamento é **100% local e na GPU**: o Ollama carrega todas as camadas
-quando há VRAM (`ollama ps` mostra `100% GPU`).
-
-| Aspecto | Decisão |
-| --- | --- |
-| Seleção | automática quando `OCR_VLM_ENABLED=true` e o modelo responde, por ser o primeiro da ordem padrão. `CONVERTER_OCR_ENGINE` muda só a ordem de preferência e não exclui os outros motores (veja [Motores locais](#motores-locais)) |
-| Prompt | `Text Recognition:` (padrão), `Table Recognition:` (regiões de tabela), `Formula Recognition:` |
-| Determinismo | `temperature=0`, `num_ctx=8192` (evita truncar páginas densas), `keep_alive=30m` (mantém o modelo quente) |
-| Geometria | `projection_v1`: linhas por projeção de tinta (NumPy) casadas 1:1 com as linhas do modelo; `even_distribution`: distribuição ancorada na extensão de tinta quando a contagem diverge; `html_grid_v1`: grade inferida a partir do HTML de tabela |
-| Tabelas | a resposta `Table Recognition:` vem em HTML; é convertida em uma grade de células (uma por célula, com posição de linha/coluna) e **nunca** exportada como marcação crua |
-| Confiança | constante (`constant_vlm`), pois o VLM não devolve score por token — registrada como tal, não como precisão medida |
-| Auditoria | `OCR_STARTED`/`OCR_COMPLETED` carregam `model`, `api`, `num_ctx`, `gpu`, `boxing_method`, `confidence_policy`; o manifesto lista `minicpm-ocr` na tabela de motores |
-
-Desempenho medido neste ambiente (página A4 a 300 DPI, modelo já carregado):
-~0,7 s por página. A primeira chamada após o carregamento leva alguns segundos
-a mais.
-
-Se o serviço cair no meio da conversão, o motor levanta `OcrUnavailable` e a
-página é marcada como não recuperada — a conversão não inventa texto nem trava
-o pipeline.
+`engine/ocr/minicpm.py` envia PNGs ao Ollama por `/api/chat`. A execução do VLM
+fica local; o uso de GPU depende do offload decidido pelo Ollama e deve ser
+confirmado com `ollama ps`. O detector PP-DocLayoutV3 usa ONNX Runtime quando
+disponível; o fallback Transformers pode executar em CPU. Não há benchmark de
+desempenho declarado aqui sem homologação reproduzível.
 
 ### PDFs só de imagens
 
@@ -154,7 +117,7 @@ A decisão é por página, não por documento:
 
 | Situação | Resultado |
 | --- | --- |
-| documento inteiro só com imagens, sem OCR | `failed` / `NO_CONTENT` |
+| OCR híbrido ou layout indisponível | falha explícita com `OCR_MODEL_MISSING`, `LAYOUT_MODEL_MISSING` ou `OCR_SERVICE_UNAVAILABLE` |
 | documento misto (página nativa + página escaneada) | `completed_with_warnings` / `partial` |
 | página sem texto em documento misto | `status="partial"`, `text_source="none"` |
 
@@ -162,10 +125,8 @@ Issues registradas: `OCR_UNAVAILABLE`, `IMAGE_REGION_NOT_RECOGNIZED`,
 `PAGE_WITHOUT_TEXT` e a checagem `unrecognized_regions`. A imagem é usada
 apenas como fonte temporária de leitura; o XLSX continua sem qualquer mídia.
 
-**Limitação atual:** o OCR por célula/linha (`OcrRunner.run_region`,
-`--psm 7`) existe e está testado no nível do componente, mas o pipeline chama
-apenas OCR de página. O refinamento célula a célula após a detecção da grade
-ainda não está conectado.
+Páginas nativas também passam pelo OCR visual por regiões; o resultado é
+comparado com as duas leituras nativas e cada decisão de fusão fica auditada.
 
 ## Fase 05 — Compreender o layout
 
@@ -389,16 +350,9 @@ extração nativa
                   └─ preservação textual + issue
 ```
 
-O OCR por região (`run_region`) está disponível no componente, mas ainda não é
-acionado automaticamente pelo pipeline — por isso não aparece como degrau
-autônomo acima.
-
-Cada degrau tem limite de tentativas (`CONVERTER_MAX_FALLBACK_ATTEMPTS`) e de
-tempo por chamada de OCR (`CONVERTER_OCR_CALL_TIMEOUT_SECONDS`).
-`CONVERTER_TASK_TIMEOUT_SECONDS` é `0` por padrão, ou seja, sem prazo global por
-documento. O sistema
-nunca entra em laço infinito: quando não há confiança, preserva o texto e
-registra a pendência.
+O OCR é chamado por região com timeout `OCR_VLM_TIMEOUT_SECONDS`. O valor
+`CONVERTER_TASK_TIMEOUT_SECONDS=0` desativa o prazo global por documento; não
+desativa o timeout por chamada.
 
 ## Exportadores TXT e CSV
 

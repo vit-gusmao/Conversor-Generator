@@ -22,7 +22,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVICE = ROOT / "services" / "converter"
-OUT = ROOT / "packages" / "contracts" / "fixtures" / "live"
+OUT = Path(
+    os.environ.get(
+        "PDF2X_CONTRACT_FIXTURE_DIR",
+        str(ROOT / "packages" / "contracts" / "fixtures" / "live"),
+    )
+)
 
 TERMINAL = {"completed", "completed_with_warnings", "failed", "cancelled"}
 
@@ -32,7 +37,11 @@ def main() -> int:
     os.environ["CONVERTER_DATABASE_URL"] = f"sqlite:///{(data_root / 'capture.db').as_posix()}"
     os.environ["STORAGE_LOCAL_ROOT"] = str(data_root / "storage")
     os.environ["RUNTIME_MODE"] = "standalone"
-    os.environ["CONVERTER_OCR_ENABLED"] = "false"
+    # This private capture path exercises the strict hybrid pipeline without
+    # loading Ollama models. Production/public conversion behavior remains
+    # strict and never enables test mode from a request payload.
+    os.environ["OCR_VLM_ENABLED"] = "true"
+    os.environ["OLLAMA_FAKE"] = "1"
     os.environ["CONVERTER_QUEUE"] = "inline"
     os.environ["CONVERTER_INTERNAL_TOKEN"] = "capture-internal-token"
     os.environ["LOG_LEVEL"] = "WARNING"
@@ -43,6 +52,18 @@ def main() -> int:
 
     from api.main import app
     from tests.fixtures.generate_pdfs import generate_all
+    from worker import tasks
+
+    # The deterministic OCR fake is only allowed by ConversionPipeline when
+    # the in-process capture marks this conversion as internal test work.
+    original_options_from = tasks._options_from
+
+    def internal_capture_options(raw, probe=None):
+        options = original_options_from(raw, probe)
+        options.internal_test_mode = True
+        return options
+
+    tasks._options_from = internal_capture_options
 
     fixtures = generate_all(data_root / "fixtures")
     pdf_path = fixtures["mixed_report"]

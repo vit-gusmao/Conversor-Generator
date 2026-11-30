@@ -71,7 +71,7 @@ def run_fixture(
         run_id=run_id,
         conversion_id=f"conv_{path.stem}",
         recorder=recorder,
-        options=PipelineOptions(ocr_enabled=ocr),
+        options=PipelineOptions(ocr_enabled=ocr, internal_test_mode=True),
     )
     if no_engine:
         from unittest.mock import patch
@@ -94,10 +94,82 @@ def run_pdf(pdf_paths):
 
 
 @pytest.fixture(scope="session")
-def api_client():
+def _session_api_client():
     from fastapi.testclient import TestClient
 
     from api.main import app
 
     with TestClient(app) as client:
         yield client
+
+
+@pytest.fixture()
+def api_client(monkeypatch, _session_api_client):
+    """Use deterministic internal OCR only for this API integration test.
+
+    The underlying TestClient is session-scoped to avoid repeated app startup,
+    while test dependency patches are function-scoped and avoid process-wide
+    settings changes. Direct tests still exercise strict public preflight.
+    """
+    import engine.pipeline as pipeline_module
+    from engine.hybrid.layout_detector import FakeLayoutDetector
+    from engine.hybrid.types import LayoutRegion
+    from engine.pipeline import ConversionPipeline
+    from llm.fakes import FakeMiniCpmClient
+    from worker import tasks
+
+    original_options_from = tasks._options_from
+
+    def internal_test_options(raw, probe=None):
+        options = original_options_from(raw, probe)
+        options.internal_test_mode = True
+        ocr_options = raw.get("ocr") if isinstance(raw, dict) else None
+        explicitly_disabled = (
+            isinstance(ocr_options, dict) and ocr_options.get("enabled") is False
+        ) or (
+            isinstance(raw, dict)
+            and (raw.get("ocr") is False or raw.get("ocr_enabled") is False)
+        )
+        if not explicitly_disabled:
+            options.ocr_enabled = True
+        return options
+
+    def fake_layout(self):
+        detector = FakeLayoutDetector()
+        detector.register(
+            "*",
+            [
+                LayoutRegion(
+                    region_id="api_test_full_page",
+                    label_raw="text",
+                    category="text",
+                    score=1.0,
+                    bbox_pt=(0.0, 0.0, 10_000.0, 10_000.0),
+                    reading_index=0,
+                )
+            ],
+        )
+        return detector
+
+    monkeypatch.setattr(tasks, "_options_from", internal_test_options)
+    monkeypatch.setattr(pipeline_module, "_hybrid_preflight", lambda: None)
+    monkeypatch.setattr(ConversionPipeline, "_build_layout_detector", fake_layout)
+    monkeypatch.setattr("llm.fakes.make_vlm_client", lambda **kwargs: FakeMiniCpmClient(**kwargs))
+    return _session_api_client
+
+
+@pytest.fixture()
+def batch_fake_ocr(monkeypatch):
+    """Enable the private fake OCR path only for explicitly opted-in batch tests."""
+    from config import settings
+    from worker import tasks
+
+    monkeypatch.setattr(settings, "ollama_fake", True)
+    original_options_from = tasks._options_from
+
+    def internal_test_options(raw, probe=None):
+        options = original_options_from(raw, probe)
+        options.internal_test_mode = True
+        return options
+
+    monkeypatch.setattr(tasks, "_options_from", internal_test_options)

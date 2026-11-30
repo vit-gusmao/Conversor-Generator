@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from automation.calendar import Calendar, next_occurrences
-from automation.types import DailyRule, IntervalRule
+from automation.types import DailyRule, IntervalRule, OnceRule
 
 SP = "America/Sao_Paulo"
 NY = "America/New_York"
@@ -27,8 +27,24 @@ def test_daily_preview_returns_five_times():
     assert occurrences[0] == datetime(2026, 11, 19, 11, 0, tzinfo=UTC)
     assert all(
         later - earlier == timedelta(days=1)
-        for earlier, later in zip(occurrences, occurrences[1:])
+        for earlier, later in zip(occurrences, occurrences[1:], strict=False)
     )
+
+
+def test_once_preview_returns_at_most_one_future_occurrence():
+    rule = OnceRule(kind="once", at_local="2026-11-30T08:00")
+    after = datetime(2026, 11, 30, 8, 0, tzinfo=UTC)
+
+    occurrences = next_occurrences(rule, SP, after, count=5)
+
+    assert occurrences == [datetime(2026, 11, 30, 11, 0, tzinfo=UTC)]
+
+
+def test_once_preview_after_its_only_occurrence_returns_empty():
+    rule = OnceRule(kind="once", at_local="2026-11-30T08:00")
+    after = datetime(2026, 11, 30, 11, 0, tzinfo=UTC)
+
+    assert next_occurrences(rule, SP, after, count=5) == []
 
 
 def test_daily_is_calendar_not_fixed_seconds():

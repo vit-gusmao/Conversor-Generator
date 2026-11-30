@@ -11,8 +11,10 @@ import {
   createBatch,
   getBatch,
   listBatchItems,
+  listBatches,
   retryItem,
   sealBatch,
+  updateBatch,
   type ListBatchItemsParams,
   type RetryBatchItemResponse,
 } from '@/services/batches';
@@ -35,6 +37,16 @@ export function useBatch(id: string | null | undefined) {
     staleTime: STALE_TIME.status,
     retry: shouldRetry,
     refetchOnWindowFocus: false,
+  });
+}
+
+export function useBatches(limit = 50) {
+  return useInfiniteQuery<CursorPage<BatchSummary>, unknown, InfiniteData<CursorPage<BatchSummary>, string | null>, readonly unknown[], string | null>({
+    queryKey: queryKeys.batches.list({ limit }),
+    queryFn: ({ pageParam }) => listBatches({ cursor: pageParam, limit }),
+    initialPageParam: null,
+    getNextPageParam: (lastPage) => lastPage.next_cursor,
+    retry: shouldRetry,
   });
 }
 
@@ -79,6 +91,17 @@ export function useCreateBatch() {
     onSuccess: (batch) => {
       queryClient.setQueryData(queryKeys.batches.detail(batch.batch_id), batch);
       void queryClient.invalidateQueries({ queryKey: queryKeys.batches.all });
+    },
+  });
+}
+
+export function useUpdateBatch(id: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (patch: Parameters<typeof updateBatch>[1]) => updateBatch(id, patch),
+    onSuccess: (batch) => {
+      client.setQueryData(queryKeys.batches.detail(id), batch);
+      void client.invalidateQueries({ queryKey: queryKeys.batches.all });
     },
   });
 }

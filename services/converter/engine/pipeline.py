@@ -20,6 +20,7 @@ import hashlib
 import re
 import time
 import traceback
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -132,6 +133,8 @@ class ConversionError(Exception):
 @dataclass(slots=True)
 class PipelineOptions:
     ocr_enabled: bool = True
+    #: Private seam for direct unit tests. Public workers never set this.
+    internal_test_mode: bool = False
     max_pages: int | None = None
     dpi: int | None = None
     stop_after_page: int | None = None
@@ -227,8 +230,6 @@ def _hybrid_preflight() -> None:
     fakes, so tests and e2e run the whole hybrid path without Ollama.
     """
     if settings.ollama_fake:
-        return
-    if not settings.hybrid_strict:
         return
     try:
         import pymupdf  # noqa: F401
@@ -328,6 +329,18 @@ class ConversionPipeline:
         publication = "approved"
 
         try:
+            if not self.options.internal_test_mode and settings.ollama_fake:
+                raise ConversionError(
+                    "TEST_MODE_FORBIDDEN",
+                    "OLLAMA_FAKE só pode ser usado por testes internos.",
+                )
+            if not self.options.internal_test_mode and (
+                not self.options.ocr_enabled or not settings.ocr_vlm_enabled
+            ):
+                raise ConversionError(
+                    "HYBRID_REQUIRED",
+                    "O OCR híbrido é obrigatório para conversões PDF; habilite o MiniCPM-OCR.",
+                )
             inspection = self._validate(ir)
             validation = inspection.to_report()
             ir.page_count = inspection.page_count
@@ -689,6 +702,8 @@ class ConversionPipeline:
                         hybrid=hybrid,
                     )
                 except Exception as exc:  # noqa: BLE001
+                    if isinstance(exc, ConversionError) and exc.code == "CANCELLED":
+                        raise
                     page = PageResult(
                         page_number=page_number,
                         width=0,
@@ -828,6 +843,11 @@ class ConversionPipeline:
         from engine.hybrid.types import LayoutRegion
 
         if settings.ollama_fake or settings.layout_backend == "fake":
+            if not self.options.internal_test_mode:
+                raise ConversionError(
+                    "TEST_MODE_FORBIDDEN",
+                    "O backend de layout fake só pode ser usado por testes internos.",
+                )
             detector = FakeLayoutDetector()
             detector.register(
                 "*",
@@ -886,6 +906,7 @@ class ConversionPipeline:
                         hybrid_doc,
                         self._plumber_pdf,
                         index,
+                        native_quality=float(native.quality.get("score", 1.0)),
                         cancel_check=self.cancel_check,
                         progress=lambda message: self._progress(
                             "extract",
@@ -897,10 +918,24 @@ class ConversionPipeline:
             except ConversionError:
                 raise
             except Exception as exc:
+                from engine.hybrid.page_processor import _Cancelled
+
+                if isinstance(exc, _Cancelled):
+                    raise ConversionError("CANCELLED", "Conversão cancelada pelo usuário.") from exc
                 raise ConversionError(
                     "OCR_REGION_FAILED",
                     f"Falha no OCR híbrido da página {page_number}: {exc}",
                 ) from exc
+
+            for failure in hybrid_result.ocr_failures:
+                page_result.status = "partial"
+                self.recorder.issue(
+                    "OCR_REQUIRED_REGION_UNRECOVERED",
+                    f"OCR obrigatório não recuperou a região {failure} na página {page_number}.",
+                    severity="warning",
+                    page=page_number,
+                    context={"region_failure": failure},
+                )
 
             tokens, text_source, ocr_chars = self._tokens_from_hybrid(hybrid_result, page_number, ir)
             page_result.ocr_chars = ocr_chars
@@ -916,7 +951,9 @@ class ConversionPipeline:
                 for code in {r.decision_code for r in hybrid_result.regions}
             }
             self._pending_hybrid_tables = [
-                region.table for region in hybrid_result.regions if region.table is not None
+                (region.table, region.region.bbox_pt, region.region.region_id)
+                for region in hybrid_result.regions
+                if region.table is not None
             ]
             return self._finalize_page(page_result, native, tokens, text_source, plumber_page=page)
 
@@ -1058,16 +1095,47 @@ class ConversionPipeline:
             return tables
         from models.document import TableStructure
 
-        for grid in pending:
+        for item in pending:
+            source_region_id = ""
+            if isinstance(item, tuple) and len(item) == 3:
+                grid, raw_bbox, source_region_id = item
+            elif isinstance(item, tuple) and len(item) == 2:
+                grid, raw_bbox = item
+            else:
+                grid, raw_bbox = item, None
             rows = [[cell.text for cell in row] for row in grid.rows]
             headers = rows[0] if rows else []
+            data_rows = rows[1:] if rows else []
+            bbox = BBox(*raw_bbox) if raw_bbox else BBox.empty()
+            n_cols = max((len(row) for row in rows), default=0)
+            column_boxes = []
+            row_boxes = []
+            if bbox.area > 0 and n_cols > 0:
+                col_width = bbox.width / n_cols
+                column_boxes = [
+                    BBox(bbox.x0 + col * col_width, bbox.y0, bbox.x0 + (col + 1) * col_width, bbox.y1)
+                    for col in range(n_cols)
+                ]
+                row_height = bbox.height / max(1, len(rows))
+                row_boxes = [
+                    BBox(bbox.x0, bbox.y0 + row * row_height, bbox.x1, bbox.y0 + (row + 1) * row_height)
+                    for row in range(1, len(rows))
+                ]
             candidate = TableStructure(
-                table_id=f"vlm_{page_number}_{uuid.uuid4().hex[:6]}",
+                table_id=(
+                    f"vlm_{page_number}_"
+                    + hashlib.sha256(
+                        repr((source_region_id, headers, data_rows, bbox.to_list())).encode("utf-8")
+                    ).hexdigest()[:10]
+                ),
                 page_number=page_number,
-                bbox=BBox.empty(),
+                bbox=bbox,
                 strategy="vlm_table",
-                rows=rows,
+                rows=data_rows,
                 headers=headers,
+                column_boxes=column_boxes,
+                row_boxes=row_boxes,
+                row_pages=[page_number] * len(data_rows),
                 confidence=0.9,
             )
             tables.append(candidate)
@@ -1192,14 +1260,7 @@ class ConversionPipeline:
             preclassify_blocks(page, page.blocks, repeated)
 
             table_boxes = [t.bbox for t in page.tables]
-            candidates = [
-                block
-                for block in page.blocks
-                if block.kind not in {REGION_HEADER, REGION_FOOTER}
-                # A block inside a table is table content: it must not be read
-                # as a label/value pair nor become the section of the next field.
-                and not any(block.bbox.overlap_ratio(box) >= 0.55 for box in table_boxes)
-            ]
+            candidates = _field_candidate_blocks(page.blocks, table_boxes)
             extraction = extract_fields(candidates, page_number=page.page_number, recorder=self.recorder)
             page.fields = extraction.fields
             page.records = group_records(
@@ -1485,8 +1546,13 @@ class ConversionPipeline:
     ) -> list[ExportResult]:
         """Produce the requested non-XLSX artifacts from the shared IR."""
         formats = self.options.target_formats
+        if formats is None:
+            formats = settings.target_formats()
         if not formats:
             return []
+        from exports.fields_table import normalize_field_key as _normalize_field_key
+        from engine.normalization.normalizer import normalize as normalize_field_value
+
         results: list[ExportResult] = []
         if "txt" in formats:
             try:
@@ -1529,7 +1595,72 @@ class ConversionPipeline:
                     severity="warning",
                     context={"code": exc.code, **exc.details},
                 )
+        fields = [
+            self._field_export_row(record, field, record_order, _normalize_field_key, normalize_field_value)
+            for record_order, record in enumerate(ir.records)
+            for field in record.fields
+        ]
+        text_pages = [
+            {
+                "page_number": page.page_number,
+                "text": "\n".join(segment.text for segment in page.segments),
+            }
+            for page in text_plan.pages
+        ]
+        if "fields_xlsx" in formats or "fields_csv" in formats:
+            from exports.registry import run_export
+
+            filename_base = ir.file_name or "documento"
+            for fmt in ("fields_xlsx", "fields_csv"):
+                if fmt not in formats:
+                    continue
+                try:
+                    export = run_export(
+                        fmt,
+                        ir=ir,
+                        fields=fields,
+                        text_plan_pages=text_pages,
+                        options=ExportOptions(
+                            format=fmt,
+                            csv_profile="excel_br" if fmt == "fields_csv" else "interoperable",
+                        ),
+                        filename_base=filename_base,
+                    )
+                    results.append(export)
+                    for warning in export.warnings:
+                        self.recorder.issue(
+                            str(warning.get("code") or "EXPORT_WARNING"),
+                            str(warning.get("message") or "A exportação de campos gerou um aviso."),
+                            severity="warning",
+                        )
+                except ExportError as exc:
+                    self.recorder.issue(
+                        f"EXPORT_{exc.code}",
+                        f"A exportação {fmt} não foi gerada: {exc.message}",
+                        severity="warning",
+                        context={"code": exc.code, **exc.details},
+                    )
         return results
+
+    @staticmethod
+    def _field_export_row(record, field, record_order, normalize_key, normalize_value):
+        normalized = normalize_value(field.value)
+        trusted = normalized.confidence >= 0.9
+        return {
+            "record_id": record.record_id,
+            "page_number": field.page_number,
+            "label": field.label,
+            "value": field.value,
+            "value_type": normalized.value_type if trusted else "text",
+            "confidence": field.confidence,
+            "separator": field.separator,
+            "section": field.section or record.section,
+            "normalized_key": normalize_key(field.label),
+            "normalized_value": normalized.display if trusted else None,
+            "number_format": normalized.number_format if trusted else None,
+            "line_index": field.line_index,
+            "record_order": record_order,
+        }
 
     # ------------------------------------------------------------------ #
     # Helpers
@@ -1630,6 +1761,23 @@ def _grouping_config(fields: list[Field]) -> GroupingConfig:
         return config
     config.max_vertical_gap_ratio = max(config.max_vertical_gap_ratio, (pitch * 1.6) / line_height)
     return config
+
+
+def _field_candidate_blocks(blocks, table_boxes):
+    """Select field text while retaining explicit labels inside OCR table regions.
+
+    VLM table output can include form metadata rows before the equipment grid.
+    Those rows must feed both table export and field extraction.
+    """
+    return [
+        block
+        for block in blocks
+        if block.kind not in {REGION_HEADER, REGION_FOOTER}
+        and (
+            not any(block.bbox.overlap_ratio(box) >= 0.55 for box in table_boxes)
+            or ":" in block.text
+        )
+    ]
 
 
 def _form_field_label(page, item) -> str | None:

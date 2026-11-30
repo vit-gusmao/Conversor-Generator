@@ -37,11 +37,11 @@ export function ErrorBlock({
         className,
       )}
     >
-      <div className="flex items-center gap-2 text-sm font-semibold text-[#ffd0d0]">
+      <div className="flex items-center gap-2 text-sm font-semibold text-danger">
         <AlertTriangle className="size-4 text-danger" aria-hidden="true" />
         {title}
       </div>
-      <p className="text-sm text-[#ffd0d0]/80">{message}</p>
+      <p className="text-sm text-danger/80">{message}</p>
       {onRetry ? (
         <div>
           <Button variant="secondary" size="sm" onClick={onRetry}>

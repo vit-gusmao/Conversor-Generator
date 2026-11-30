@@ -13,6 +13,7 @@ Per page:
 
 from __future__ import annotations
 
+import math
 import statistics
 import uuid
 from dataclasses import dataclass
@@ -50,15 +51,6 @@ def assign_words_to_regions(
                 if area > best_area:
                     best_area = area
                     best_id = region.region_id
-        if best_id is None:
-            # Closest region by centre distance fallback.
-            best_distance = float("inf")
-            for region in regions:
-                rcx, rcy = _center(region.bbox_pt)
-                distance = (rcx - cx) ** 2 + (rcy - cy) ** 2
-                if distance < best_distance:
-                    best_distance = distance
-                    best_id = region.region_id
         if best_id:
             assigned.setdefault(best_id, []).append(word)
     return assigned
@@ -86,33 +78,40 @@ def split_into_tiles(
     zoom: float,
     settings,
 ) -> list[tuple[float, float, float, float]]:
-    """Vertical (and horizontal when wide) tiles with the plan's overlap."""
+    """Split a region into overlapping tiles within model side/pixel limits."""
     x0, y0, x1, y1 = bbox
-    width_pt = max(1.0, x1 - x0)
-    height_pt = max(1.0, y1 - y0)
-    max_side_px = settings.hybrid_max_crop_side
-    max_pixels = settings.hybrid_max_crop_pixels
-    overlap = settings.hybrid_tile_overlap
+    zoom = max(0.01, float(zoom))
+    max_side_px = max(1, int(settings.hybrid_max_crop_side))
+    max_pixels = max(1, int(settings.hybrid_max_crop_pixels))
+    overlap = min(0.45, max(0.0, float(settings.hybrid_tile_overlap)))
 
-    def n_tiles(length_pt: float) -> int:
-        length_px = length_pt * zoom
-        if length_px <= max_side_px and length_pt * zoom * min(height_pt, width_pt) * zoom <= max_pixels:
-            return 1
-        effective = length_px * (1 - overlap)
-        return max(1, int(-(-length_px // max(1.0, effective))))
+    # Bound both axes so rounded dimensions cannot exceed either model input
+    # limit. The old count-based splitter could leave one axis unsplit and its
+    # end-point formula could emit a crop larger than the source region.
+    max_tile_pixels = max(1, min(max_side_px, math.isqrt(max_pixels) - 1))
+    max_tile_pt = max(1.0 / zoom, max_tile_pixels / zoom)
 
-    vertical = n_tiles(height_pt)
-    horizontal = n_tiles(width_pt) if vertical > 1 and width_pt * zoom > max_side_px else 1
+    def starts(start: float, end: float) -> list[float]:
+        length = max(1.0, end - start)
+        if length <= max_tile_pt:
+            return [start]
+        stride = max(1.0 / zoom, max_tile_pt * (1.0 - overlap))
+        count = max(2, math.ceil((length - max_tile_pt) / stride) + 1)
+        final_start = end - max_tile_pt
+        return [start + min(index * stride, final_start - start) for index in range(count)]
 
-    tiles: list[tuple[float, float, float, float]] = []
-    for row in range(vertical):
-        for col in range(horizontal):
-            t_x0 = x0 + (width_pt - overlap * width_pt) * col / horizontal if horizontal > 1 else x0
-            t_x1 = x0 + (width_pt - overlap * width_pt) * col / horizontal + width_pt / (1 - (horizontal - 1) * overlap) if horizontal > 1 else x1
-            t_y0 = y0 + (height_pt - overlap * height_pt) * row / vertical if vertical > 1 else y0
-            t_y1 = y0 + (height_pt - overlap * height_pt) * row / vertical + height_pt / (1 - (vertical - 1) * overlap) if vertical > 1 else y1
-            tiles.append((t_x0, t_y0, min(t_x1, x1), min(t_y1, y1)))
-    return tiles
+    x_starts = starts(x0, x1)
+    y_starts = starts(y0, y1)
+    return [
+        (
+            tile_x,
+            tile_y,
+            min(x1, tile_x + max_tile_pt),
+            min(y1, tile_y + max_tile_pt),
+        )
+        for tile_y in y_starts
+        for tile_x in x_starts
+    ]
 
 
 def expand_margin(
@@ -140,8 +139,17 @@ def residual_regions(
     def uncovered(area: tuple[float, float, float, float]) -> bool:
         return all(_intersection_area(area, region.bbox_pt) == 0.0 for region in covered)
 
-    # Group remaining words into connected components by vertical gap.
-    free_words = [word for word in words if uncovered(word.bbox_pt)]
+    # Match assignment semantics exactly: a word belongs to a region only
+    # when its centre is inside it. A partial bbox overlap is insufficient.
+    free_words = [
+        word
+        for word in words
+        if not any(
+            region.bbox_pt[0] <= _center(word.bbox_pt)[0] <= region.bbox_pt[2]
+            and region.bbox_pt[1] <= _center(word.bbox_pt)[1] <= region.bbox_pt[3]
+            for region in covered
+        )
+    ]
     page_area = max(1.0, page_size[0] * page_size[1])
     free_ink = [box for box in (ink_boxes or []) if uncovered(box)]
 
@@ -225,7 +233,17 @@ class RegionPlanner:
         settings = settings or app_settings
 
         image_regions: list[LayoutRegion] = []
+        has_quality_fallback = any(
+            region.region_id.startswith("quality_fallback_") for region in layout_regions
+        )
         for index, image in enumerate(images):
+            image_area = _intersection_area(image.bbox_pt, (0.0, 0.0, page_size_pt[0], page_size_pt[1]))
+            page_area = max(1.0, page_size_pt[0] * page_size_pt[1])
+            if has_quality_fallback and image_area / page_area >= 0.80:
+                # The full-page table prompt is the OCR lane for a weak native
+                # scan; the generic figure prompt for its embedded page image
+                # produced unusable one-character results.
+                continue
             image_regions.append(
                 LayoutRegion(
                     region_id=f"img_{image.xref}_{index}",
@@ -272,6 +290,20 @@ class RegionPlanner:
                 # the PNG. Zoom 1 keeps the mapping trivial.
                 zoom = 1.0
             padded = expand_margin(region.bbox_pt, 6.0, page_size_pt)
+            if region.region_id.startswith("quality_fallback_table_"):
+                # A full-width fallback table must remain horizontally intact:
+                # splitting it into column strips fragments every row and
+                # breaks table reconstruction. Scale this bounded upper-page
+                # crop to fit one model tile across the page width.
+                side_cap = max(
+                    1,
+                    min(
+                        int(settings.hybrid_max_crop_side),
+                        math.isqrt(max(1, int(settings.hybrid_max_crop_pixels))) - 1,
+                    ),
+                )
+                padded_width = max(1.0, padded[2] - padded[0])
+                zoom = min(zoom, side_cap / padded_width)
             tiles = split_into_tiles(padded, zoom, settings)
             coverage = _intersection_area(region.bbox_pt, (0, 0, page_size_pt[0], page_size_pt[1])) / page_area
             kind = prompt_kind_for(region, has_ink=True)

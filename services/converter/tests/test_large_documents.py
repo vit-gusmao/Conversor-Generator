@@ -44,7 +44,7 @@ def _run(path, run_id: str, *, ocr: bool = False):
         run_id=run_id,
         conversion_id=f"conv_{run_id}",
         recorder=recorder,
-        options=PipelineOptions(ocr_enabled=ocr),
+        options=PipelineOptions(ocr_enabled=ocr, internal_test_mode=True),
     )
     started = time.perf_counter()
     result = pipeline.run()

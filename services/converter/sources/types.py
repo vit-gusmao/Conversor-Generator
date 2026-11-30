@@ -70,6 +70,9 @@ def validate_source_create(raw: dict[str, Any]) -> SourceCreate:
 
 def _validate_source_semantics(parsed: SourceCreate) -> None:
     relative = parsed.relative_path.replace("\\", "/")
+    if relative in ("", "."):
+        parsed.relative_path = ""
+        return
     if not relative or relative.startswith("/"):
         raise ApiError(
             400,
@@ -216,6 +219,8 @@ class SourceValidation:
     estimated_files: int
     estimated_bytes: int
     warnings: list[str]
+    truncated: bool = False
+    by_extension: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(slots=True, frozen=True)

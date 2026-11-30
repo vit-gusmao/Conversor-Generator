@@ -33,6 +33,7 @@ class DurableScheduler:
         slots: int | None = None,
         poll_seconds: float = 0.5,
         runner: Callable[..., None] | None = None,
+        job_type: str | None = None,
     ) -> None:
         self.executor = executor
         self.repo = repository or JobRepository()
@@ -40,6 +41,7 @@ class DurableScheduler:
         self.slots = max(1, slots or settings.converter_workers)
         self.poll_seconds = poll_seconds
         self._runner = runner
+        self.job_type = job_type
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._thread: threading.Thread | None = None
@@ -101,7 +103,11 @@ class DurableScheduler:
             with self._lock:
                 if self._in_flight >= self.slots:
                     break
-            lease = self.repo.claim(self.worker_id)
+            lease = (
+                self.repo.claim(self.worker_id, job_type=self.job_type)
+                if self.job_type is not None
+                else self.repo.claim(self.worker_id)
+            )
             if lease is None:
                 break
             with self._lock:

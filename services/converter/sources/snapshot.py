@@ -14,7 +14,7 @@ import os
 import time
 from pathlib import Path
 
-from sources.path_policy import assert_snapshot_inside_root
+from sources.path_policy import PathPolicyError, assert_snapshot_inside_root
 from sources.types import SnapshotRef
 
 
@@ -72,7 +72,11 @@ def capture_snapshot(
     if cancel_check and cancel_check():
         raise SnapshotError("CANCELLED", "Captura cancelada.")
 
-    path = source_path or resolve_source_path(root_canonical_path, candidate.relative_path)
+    try:
+        path = source_path or resolve_source_path(root_canonical_path, candidate.relative_path)
+    except PathPolicyError as exc:
+        code = "PATH_ESCAPED" if exc.code == "OUTSIDE_ROOT" else exc.code
+        raise SnapshotError(code, exc.message, exc.details) from exc
 
     # Stability: two observations of size+mtime separated in time reduce
     # (never eliminate) captures of files still being written.

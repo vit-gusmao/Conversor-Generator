@@ -35,6 +35,78 @@ def test_enqueue_is_idempotent_per_unit():
     assert second.job_id == first.job_id
 
 
+def test_bundle_jobs_preserve_type_through_claim():
+    jobs = JobRepository()
+    _isolate(jobs)
+    _run(ConversionRepository(), "run_durable_bundle_job")
+    receipt = jobs.enqueue_once(
+        "run_durable_bundle_job",
+        unit_key="b:bdl_test",
+        job_type="bundle",
+        payload_ref='{"bundle_id":"bdl_test"}',
+    )
+
+    lease = jobs.claim("bundle-worker")
+
+    assert receipt.created is True
+    assert lease is not None
+    assert lease.unit_key == "b:bdl_test"
+    assert lease.job_type == "bundle"
+    assert lease.payload_ref == '{"bundle_id":"bdl_test"}'
+
+
+def test_bundle_scheduler_filter_does_not_claim_conversion_jobs():
+    jobs = JobRepository()
+    _isolate(jobs)
+    _run(ConversionRepository(), "run_durable_bundle_filter")
+    jobs.enqueue_once("run_durable_bundle_filter", unit_key="conversion", job_type="conversion")
+    jobs.enqueue_once("run_durable_bundle_filter", unit_key="b:bdl_filter", job_type="bundle")
+
+    lease = jobs.claim("bundle-worker", job_type="bundle")
+
+    assert lease is not None
+    assert lease.job_type == "bundle"
+    assert lease.unit_key == "b:bdl_filter"
+
+
+def test_inline_queue_executes_bundle_job_under_current_fence(monkeypatch):
+    import json
+    import threading
+
+    from bundles.service import BundleService
+    from jobqueue.inline import InlineQueue
+    from models.db import EngineJobRow, get_session_factory
+
+    jobs = JobRepository()
+    _isolate(jobs)
+    _run(ConversionRepository(), "run_durable_bundle_dispatch")
+    receipt = jobs.enqueue_once(
+        "run_durable_bundle_dispatch",
+        unit_key="b:bdl_dispatch",
+        job_type="bundle",
+        payload_ref=json.dumps({"bundle_id": "bdl_dispatch"}),
+    )
+    lease = jobs.claim("bundle-worker")
+    assert lease is not None
+    observed = {}
+
+    def execute(_self, bundle_id, **kwargs):
+        observed["bundle_id"] = bundle_id
+        observed["fence_valid"] = kwargs["fence_check"]()
+        return {"status": "ready"}
+
+    monkeypatch.setattr(BundleService, "execute", execute)
+    InlineQueue._run_bundle_lease(lease, jobs, threading.Event())
+
+    session = get_session_factory()()
+    try:
+        row = session.get(EngineJobRow, receipt.job_id)
+        assert row is not None and row.state == "done"
+    finally:
+        session.close()
+    assert observed == {"bundle_id": "bdl_dispatch", "fence_valid": True}
+
+
 def test_a_reclaimed_unit_is_queued_again():
     jobs = JobRepository()
     _run(ConversionRepository(), "run_durable_reclaim")

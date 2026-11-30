@@ -37,7 +37,7 @@ class _CountingPipeline(ConversionPipeline):
 
 def _run(tmp_path, fixture, run_id: str, *, resume: bool, ocr: bool = False):
     recorder = AuditRecorder(run_id=run_id)
-    options = PipelineOptions(ocr_enabled=ocr)
+    options = PipelineOptions(ocr_enabled=ocr, internal_test_mode=True)
     _CountingPipeline.processed = 0
     pipeline = _CountingPipeline(
         pdf_path=fixture,

@@ -14,6 +14,8 @@
 
 export * from './options';
 export * from './batches';
+export * from './bundles';
+export * from './assistant';
 export * from './uploads';
 export * from './contract-errors';
 export * from './sources';
@@ -208,6 +210,7 @@ export interface Conversion {
 
 export interface ConversionListItem {
   conversion_id: string;
+  origin?: 'upload' | 'source_import' | 'chat_attachment' | string;
   status: ConversionStatus;
   progress: number;
   quality: QualityState;
@@ -225,6 +228,12 @@ export interface Paginated<T> {
   total: number;
   page: number;
   page_size: number;
+}
+
+export interface ConversionIdsResponse {
+  ids: string[];
+  total: number;
+  truncated: boolean;
 }
 
 /* ------------------------------------------------------------------------- */

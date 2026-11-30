@@ -9,7 +9,7 @@ second count between 60 and 365 days anchored in UTC.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -35,7 +35,7 @@ RUN_STATES = (
     "skipped",
 )
 RUN_TERMINAL_STATES = ("succeeded", "partial", "no_changes", "failed", "cancelled", "skipped")
-RUN_PHASES = ("scan", "snapshot", "submit", "convert", "index", "finalize")
+RUN_PHASES = ("scan", "snapshot", "submit", "convert", "collect", "finalize")
 RUN_TRIGGERS = ("schedule", "manual", "recovery")
 
 EVENT_NAMES = (
@@ -47,7 +47,7 @@ EVENT_NAMES = (
     "SOURCE_SCAN_COMPLETED",
     "IMPORT_STARTED",
     "CONVERSIONS_COMPLETED",
-    "INDEX_COMPLETED",
+    "COLLECT_COMPLETED",
     "RUN_FINISHED",
     "RUN_CANCEL_REQUESTED",
     "LEASE_RECOVERED",
@@ -69,7 +69,42 @@ class IntervalRule(BaseModel):
     anchor_at: str | None = None
 
 
-ScheduleRule = DailyRule | IntervalRule
+class OnceRule(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["once"]
+    at_local: str
+
+
+class DailyRuleV2(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["daily"]
+    times: list[str]
+
+
+class WeeklyRule(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["weekly"]
+    days: list[Literal["mon", "tue", "wed", "thu", "fri", "sat", "sun"]]
+    times: list[str]
+
+
+class MonthlyRule(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["monthly"]
+    days_of_month: list[int]
+    times: list[str]
+
+
+class IntervalRuleV2(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["interval"]
+    every: int
+    unit: Literal["minutes", "hours", "days"]
+    anchor_at: str
+
+
+ScheduleRule = DailyRule | IntervalRule | OnceRule | DailyRuleV2 | WeeklyRule | MonthlyRule | IntervalRuleV2
+ScheduleRuleUnion = Annotated[OnceRule | DailyRule | DailyRuleV2 | WeeklyRule | MonthlyRule | IntervalRule | IntervalRuleV2, Field(discriminator="kind")]
 
 
 class ScheduleCreate(BaseModel):
@@ -79,12 +114,13 @@ class ScheduleCreate(BaseModel):
 
     name: str
     source_id: str
-    rule: Annotated[DailyRule | IntervalRule, Field(discriminator="kind")]
+    rule: Any
     timezone: str
     misfire_policy: Literal["run_once_latest", "skip"] = "run_once_latest"
     overlap_policy: Literal["skip", "queue_one"] = "skip"
     index_collection_id: str | None = None
     options: dict[str, Any] | None = None
+    outputs: dict[str, Any] = Field(default_factory=dict)
 
 
 def _map_rule_error(exc: ValidationError) -> ApiError:
@@ -104,44 +140,73 @@ def _map_rule_error(exc: ValidationError) -> ApiError:
     )
 
 
-def validate_schedule_rule(raw: Any) -> DailyRule | IntervalRule:
+def validate_schedule_rule(raw: Any) -> ScheduleRule:
     """Parse and validate a schedule rule; every rejection is deterministic."""
     try:
-        rule = DailyRule.model_validate(raw) if isinstance(raw, dict) and raw.get("kind") == "daily" else None
-        if rule is None:
-            rule = IntervalRule.model_validate(raw)
+        if not isinstance(raw, dict):
+            raise ValueError("rule must be an object")
+        kind = raw.get("kind")
+        model = {
+            "once": OnceRule,
+            "daily": DailyRuleV2 if "times" in raw else DailyRule,
+            "weekly": WeeklyRule,
+            "monthly": MonthlyRule,
+            "interval": IntervalRuleV2 if "every" in raw else IntervalRule,
+        }.get(kind)
+        if model is None:
+            raise ValueError("unknown rule kind")
+        rule = model.model_validate(raw)
+    except KeyError as exc:
+        raise ApiError(400, "INVALID_SCHEDULE_RULE", "kind de regra desconhecido.") from exc
+    except ValueError as exc:
+        raise ApiError(400, "INVALID_SCHEDULE_RULE", "Regra de calendário inválida.") from exc
     except ValidationError as exc:
         raise _map_rule_error(exc) from exc
     _validate_rule_values(rule)
     return rule
 
 
-def _validate_rule_values(rule: DailyRule | IntervalRule) -> None:
-    if isinstance(rule, DailyRule):
-        parts = rule.local_time.split(":")
-        if len(parts) != 2:
-            raise ApiError(
-                400,
-                "INVALID_SCHEDULE_RULE",
-                "local_time deve estar no formato HH:mm (24 horas).",
-                details={"local_time": rule.local_time},
-            )
+def _validate_schedule_time(value: str) -> None:
+    parts = value.split(":")
+    try:
+        hour, minute = (int(part) for part in parts)
+    except (ValueError, TypeError) as exc:
+        raise ApiError(400, "INVALID_SCHEDULE_RULE", "Hora local deve usar HH:mm.", details={"time": value}) from exc
+    if len(parts) != 2 or len(parts[0]) != 2 or len(parts[1]) != 2 or not (0 <= hour <= 23) or not (0 <= minute <= 59):
+        raise ApiError(400, "INVALID_SCHEDULE_RULE", "Hora local deve usar HH:mm válido.", details={"time": value})
+
+
+def _validate_rule_values(rule: ScheduleRule) -> None:
+    if isinstance(rule, OnceRule):
         try:
-            hour, minute = int(parts[0]), int(parts[1])
+            datetime.fromisoformat(rule.at_local)
         except ValueError as exc:
-            raise ApiError(
-                400,
-                "INVALID_SCHEDULE_RULE",
-                "local_time deve estar no formato HH:mm (24 horas).",
-                details={"local_time": rule.local_time},
-            ) from exc
-        if len(parts[0]) != 2 or len(parts[1]) != 2 or not (0 <= hour <= 23) or not (0 <= minute <= 59):
-            raise ApiError(
-                400,
-                "INVALID_SCHEDULE_RULE",
-                "local_time deve ser uma hora local válida (00:00–23:59).",
-                details={"local_time": rule.local_time},
-            )
+            raise ApiError(400, "INVALID_SCHEDULE_RULE", "at_local deve ser ISO-8601 local.") from exc
+        return
+    if isinstance(rule, (WeeklyRule, MonthlyRule)):
+        if isinstance(rule, WeeklyRule) and (not rule.days or len(set(rule.days)) != len(rule.days)):
+            raise ApiError(400, "INVALID_SCHEDULE_RULE", "days deve ser uma lista não vazia de dias distintos.")
+        if isinstance(rule, MonthlyRule) and (not rule.days_of_month or any(isinstance(d, bool) or not 1 <= d <= 31 for d in rule.days_of_month)):
+            raise ApiError(400, "INVALID_SCHEDULE_RULE", "days_of_month deve conter dias entre 1 e 31.")
+    times = [rule.local_time] if isinstance(rule, DailyRule) else list(getattr(rule, "times", []))
+    if times:
+        if len(times) > 24 or len(set(times)) != len(times):
+            raise ApiError(400, "INVALID_SCHEDULE_RULE", "times deve conter horários distintos (máximo 24).")
+        for value in times:
+            _validate_schedule_time(value)
+        return
+
+    if isinstance(rule, IntervalRuleV2):
+        seconds = rule.every * {"minutes": 60, "hours": 3600, "days": 86400}[rule.unit]
+        if isinstance(rule.every, bool) or rule.every <= 0 or seconds > INTERVAL_MAX_SECONDS:
+            raise ApiError(400, "INVALID_SCHEDULE_RULE", "every deve ser positivo e não exceder 365 dias.")
+        try:
+            parsed = datetime.fromisoformat(rule.anchor_at.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise ApiError(400, "INVALID_SCHEDULE_RULE", "anchor_at deve ser ISO-8601.") from exc
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=UTC)
+        rule.anchor_at = parsed.astimezone(UTC).isoformat().replace("+00:00", "Z")
         return
 
     seconds = rule.every_seconds
@@ -181,6 +246,7 @@ def _validate_rule_values(rule: DailyRule | IntervalRule) -> None:
         )
 
 
+
 def validate_timezone(name: str) -> ZoneInfo:
     """Resolve an IANA timezone name; Windows needs the bundled ``tzdata``."""
     if not isinstance(name, str) or not name or len(name) > 100:
@@ -204,8 +270,13 @@ def validate_schedule_create(raw: dict[str, Any]) -> ScheduleCreate:
         parsed = ScheduleCreate.model_validate(raw)
     except ValidationError as exc:
         raise _map_rule_error(exc) from exc
-    _validate_rule_values(parsed.rule)
-    validate_timezone(parsed.timezone)
+    parsed.rule = validate_schedule_rule(raw.get("rule"))
+    zone = validate_timezone(parsed.timezone)
+    if isinstance(parsed.rule, OnceRule):
+        at_local = datetime.fromisoformat(parsed.rule.at_local)
+        instant = at_local.replace(tzinfo=zone) if at_local.tzinfo is None else at_local
+        if instant <= datetime.now(zone):
+            raise ApiError(400, "RULE_IN_PAST", "Uma ocorrência única não pode estar no passado.")
     if not parsed.name or len(parsed.name) > 200:
         raise ApiError(400, "INVALID_SCHEDULE_RULE", "name deve ter entre 1 e 200 caracteres.")
     return parsed
@@ -277,7 +348,6 @@ class AutomationRunRecord:
     state: str
     phase: str | None
     import_id: str | None
-    index_job_id: str | None
     attempt: int
     error_code: str | None
     error_message: str | None

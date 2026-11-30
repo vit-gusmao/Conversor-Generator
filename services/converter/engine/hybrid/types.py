@@ -80,6 +80,7 @@ class RegionOcrResult:
     raw_text: str
     lines: list[str]
     table: "TableGrid | None" = None
+    structured_rows: bool = False
     latex: str | None = None
     duration_ms: int = 0
     model: str = ""
@@ -131,3 +132,4 @@ class HybridPageResult:
     coverage_ratio: float
     timings: dict[str, int]
     warnings: list[str]
+    ocr_failures: list[str] = field(default_factory=list)

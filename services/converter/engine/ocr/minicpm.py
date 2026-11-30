@@ -18,9 +18,13 @@ from config import settings
 from engine.ocr.vlm_parsers import (
     looks_like_html_table,
     looks_like_markdown_table,
+    looks_like_otsl_table,
     normalize_table,
+    otsl_data_table,
+    otsl_text_lines,
     parse_html_table,
     parse_markdown_table,
+    parse_otsl_table,
     parse_text_lines,
     strip_code_fence,
     strip_think,
@@ -64,18 +68,21 @@ class MiniCpmOcrClient:
         timeout: int | None = None,
         num_ctx: int | None = None,
         num_predict: int | None = None,
-        keep_alive: str | None = None,
         poster: Callable[..., object] | None = None,
         getter: Callable[..., object] | None = None,
+        show_poster: Callable[..., object] | None = None,
     ) -> None:
         self.base_url = (base_url or settings.ocr_vlm_base_url).rstrip("/")
         self.model = model or settings.ocr_vlm_model
         self.timeout = timeout or settings.ocr_vlm_timeout_seconds
         self.num_ctx = num_ctx if num_ctx is not None else settings.ocr_vlm_num_ctx
         self.num_predict = num_predict if num_predict is not None else settings.ocr_vlm_num_predict
-        self.keep_alive = keep_alive or settings.ocr_vlm_keep_alive
+        self.keep_alive = settings.ocr_vlm_keep_alive
         self._poster = poster
         self._getter = getter
+        # `getter` remains an injection alias for existing offline tests; the
+        # Ollama endpoint itself is POST /api/show and receives JSON.
+        self._show_poster = show_poster or getter
 
     # -- transport ---------------------------------------------------------
     def _post(self, path: str, payload: dict) -> object:
@@ -91,10 +98,10 @@ class MiniCpmOcrClient:
     def _show(self) -> dict:
         import httpx
 
-        getter = self._getter or httpx.get
-        response = getter(
+        poster = self._show_poster or httpx.post
+        response = poster(
             f"{self.base_url}/api/show",
-            params={"model": self.model},
+            json={"model": self.model},
             timeout=httpx.Timeout(6.0, connect=2.0),
         )
         status = int(getattr(response, "status_code", 0))
@@ -161,6 +168,14 @@ class MiniCpmOcrClient:
         if status >= 500:
             raise VlmError(f"serviço de OCR com falha: HTTP {status}")
         if status != 200:
+            # Ollama returns a useful structured error for request rejections
+            # (for example image dimension/format limits). Keep only its
+            # bounded `error` field; never serialize the request, which holds
+            # base64 image data and may contain personal information.
+            detail = body.get("error") if isinstance(body, dict) else None
+            if detail:
+                detail = " ".join(str(detail).split())[:300]
+                raise VlmError(f"OCR HTTP {status}: {detail}")
             raise VlmError(f"OCR HTTP {status}")
 
         error = body.get("error") if isinstance(body, dict) else None
@@ -183,9 +198,13 @@ class MiniCpmOcrClient:
 
     # -- parsing helpers ---------------------------------------------------
     def lines_of(self, result: VlmResult) -> list[str]:
+        if looks_like_otsl_table(result.raw):
+            return otsl_text_lines(parse_otsl_table(result.raw))
         return parse_text_lines(result.text)
 
     def table_of(self, result: VlmResult):
+        if looks_like_otsl_table(result.raw):
+            return normalize_table(otsl_data_table(parse_otsl_table(result.raw)))
         if looks_like_html_table(result.raw):
             return normalize_table(parse_html_table(result.raw))
         if looks_like_markdown_table(result.raw):

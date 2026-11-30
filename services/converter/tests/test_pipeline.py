@@ -36,6 +36,122 @@ def test_single_field(pdf_paths, run_pdf):
     assert values_of(sheets[0]) == [["João da Silva"]]
     assert result.status in {"completed", "completed_with_warnings"}
     assert recorder.verify_chain()
+    assert {item.format for item in result.exports} >= {
+        "txt", "fields_xlsx", "fields_csv"
+    }
+
+
+def test_public_pipeline_rejects_disabled_mandatory_hybrid(pdf_paths):
+    """The OCR opt-out is an internal test seam, never a public run option."""
+    from audit.events import AuditRecorder
+    from engine.pipeline import ConversionPipeline, PipelineOptions
+
+    path = pdf_paths["simple_field"]
+    pipeline = ConversionPipeline(
+        pdf_path=path,
+        run_id="run_public_ocr_disabled",
+        conversion_id="conv_public_ocr_disabled",
+        recorder=AuditRecorder(run_id="run_public_ocr_disabled"),
+        options=PipelineOptions(ocr_enabled=False),
+    )
+
+    result = pipeline.run()
+
+    assert result.status == "failed"
+    assert result.error is not None
+    assert result.error.code == "HYBRID_REQUIRED"
+
+
+def test_public_pipeline_rejects_disabled_vlm_setting(pdf_paths, monkeypatch):
+    from audit.events import AuditRecorder
+    from config import settings
+    from engine.pipeline import ConversionPipeline, PipelineOptions
+
+    monkeypatch.setattr(settings, "ocr_vlm_enabled", False)
+    path = pdf_paths["simple_field"]
+    pipeline = ConversionPipeline(
+        pdf_path=path,
+        run_id="run_vlm_disabled",
+        conversion_id="conv_vlm_disabled",
+        recorder=AuditRecorder(run_id="run_vlm_disabled"),
+        options=PipelineOptions(ocr_enabled=True),
+    )
+
+    result = pipeline.run()
+
+    assert result.status == "failed"
+    assert result.error is not None
+    assert result.error.code == "HYBRID_REQUIRED"
+
+
+def test_public_pipeline_rejects_fake_ocr_mode(pdf_paths, monkeypatch):
+    from audit.events import AuditRecorder
+    from config import settings
+    from engine.pipeline import ConversionPipeline, PipelineOptions
+
+    monkeypatch.setattr(settings, "ollama_fake", True)
+    path = pdf_paths["simple_field"]
+    pipeline = ConversionPipeline(
+        pdf_path=path,
+        run_id="run_public_fake_ocr",
+        conversion_id="conv_public_fake_ocr",
+        recorder=AuditRecorder(run_id="run_public_fake_ocr"),
+        options=PipelineOptions(ocr_enabled=True),
+    )
+
+    result = pipeline.run()
+
+    assert result.status == "failed"
+    assert result.error is not None
+    assert result.error.code == "TEST_MODE_FORBIDDEN"
+
+
+def test_fake_layout_backend_is_internal_test_only(pdf_paths, monkeypatch):
+    from audit.events import AuditRecorder
+    from config import settings
+    from engine.pipeline import ConversionError, ConversionPipeline, PipelineOptions
+
+    monkeypatch.setattr(settings, "layout_backend", "fake")
+    path = pdf_paths["simple_field"]
+    pipeline = ConversionPipeline(
+        pdf_path=path,
+        run_id="run_public_fake_layout",
+        conversion_id="conv_public_fake_layout",
+        recorder=AuditRecorder(run_id="run_public_fake_layout"),
+        options=PipelineOptions(ocr_enabled=True),
+    )
+
+    with pytest.raises(ConversionError) as excinfo:
+        pipeline._build_layout_detector()
+
+    assert excinfo.value.code == "TEST_MODE_FORBIDDEN"
+
+
+def test_hybrid_preflight_remains_strict_when_setting_is_false(monkeypatch):
+    from types import SimpleNamespace
+
+    import engine.pipeline as pipeline_module
+    from config import settings
+    from engine.pipeline import ConversionError
+
+    monkeypatch.setattr(settings, "hybrid_strict", False)
+    monkeypatch.setattr(
+        "models.layout_manifest.verify",
+        lambda _path: SimpleNamespace(ok=False, missing=["model.onnx"], reason="missing"),
+    )
+
+    with pytest.raises(ConversionError) as excinfo:
+        pipeline_module._hybrid_preflight()
+
+    assert excinfo.value.code == "LAYOUT_MODEL_MISSING"
+
+
+def test_default_pdf_targets_include_field_exports():
+    from config import Settings
+
+    settings = Settings(_env_file=None)
+
+    assert settings.target_formats() == ["xlsx", "txt", "csv", "fields_xlsx", "fields_csv"]
 
 
 def test_multiple_fields_one_record(pdf_paths, run_pdf):
@@ -317,3 +433,68 @@ def test_scanned_page_is_recovered_by_hybrid_fake(pdf_paths, run_pdf, monkeypatc
         if cell is not None and cell.value is not None
     )
     assert exported.strip(), "recovered page produced no exported text"
+
+
+def test_merge_hybrid_table_candidate_assigns_id():
+    from engine.hybrid.types import TableCell, TableGrid
+    from engine.pipeline import ConversionPipeline
+    from engine.structure.resolver import build_workbook
+    from models.document import BBox, DocumentIR, PageResult, TextBlock
+
+    pipeline = ConversionPipeline.__new__(ConversionPipeline)
+    pipeline._pending_hybrid_tables = [
+        (
+            TableGrid(rows=[[TableCell(text="Item"), TableCell(text="CA")], [TableCell(text="Bota"), TableCell(text="123")]]),
+            (10.0, 20.0, 210.0, 120.0),
+        )
+    ]
+    tables = pipeline._merge_hybrid_tables([], page_number=1)
+    assert len(tables) == 1
+    assert tables[0].table_id.startswith("vlm_1_")
+    assert tables[0].bbox == BBox(10.0, 20.0, 210.0, 120.0)
+    assert tables[0].headers == ["Item", "CA"]
+    assert tables[0].rows == [["Bota", "123"]]
+    assert len(tables[0].column_boxes) == 2
+    assert tables[0].row_pages == [1]
+
+    pipeline._pending_hybrid_tables = [
+        (
+            TableGrid(rows=[[TableCell(text="Item"), TableCell(text="CA")], [TableCell(text="Bota"), TableCell(text="123")]]),
+            (10.0, 20.0, 210.0, 120.0),
+        )
+    ]
+    repeated_tables = pipeline._merge_hybrid_tables([], page_number=1)
+    assert repeated_tables[0].table_id == tables[0].table_id
+
+    block = TextBlock(
+        element_id="blk_001_0001",
+        page_number=1,
+        bbox=BBox(10.0, 20.0, 210.0, 120.0),
+        text="Item CA Bota 123",
+    )
+    ir = DocumentIR(
+        file_name="fixture.pdf",
+        sha256="0" * 64,
+        page_count=1,
+        pages=[PageResult(page_number=1, width=210.0, height=120.0, blocks=[block], tables=tables)],
+        tables=tables,
+    )
+    workbook = build_workbook(ir).plan
+    table_sheet = next(sheet for sheet in workbook.sheets if sheet.kind == "table")
+    assert [[cell.display for cell in row if cell is not None] for row in table_sheet.rows] == [["Bota", "123"]]
+    assert all(cell.element_id == block.element_id for cell in table_sheet.rows[0])
+
+
+def test_field_candidates_keep_key_value_text_inside_vlm_table_region():
+    from engine.pipeline import _field_candidate_blocks
+    from models.document import BBox, TextBlock
+
+    table = BBox(10.0, 20.0, 210.0, 120.0)
+    block = TextBlock(
+        element_id="blk_001_0001",
+        page_number=1,
+        bbox=BBox(10.0, 20.0, 210.0, 120.0),
+        text="Nome: Pessoa Teste RE: 1234\nEquipamento: Bota CA: 12345",
+        kind="table",
+    )
+    assert _field_candidate_blocks([block], [table]) == [block]

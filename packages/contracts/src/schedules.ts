@@ -10,13 +10,15 @@
 import { z } from 'zod';
 import { ContractError } from './contract-errors';
 
+const localTimeSchema = z.string().regex(/^([01]\d|2[0-3]):([0-5]\d)$/, 'local time deve ser HH:mm.');
+
 export const MISFIRE_POLICIES = ['run_once_latest', 'skip'] as const;
 export type MisfirePolicy = (typeof MISFIRE_POLICIES)[number];
 
 export const OVERLAP_POLICIES = ['skip', 'queue_one'] as const;
 export type OverlapPolicy = (typeof OVERLAP_POLICIES)[number];
 
-export const SCHEDULE_RULE_KINDS = ['daily', 'interval'] as const;
+export const SCHEDULE_RULE_KINDS = ['daily', 'interval', 'once', 'weekly', 'monthly'] as const;
 export type ScheduleRuleKind = (typeof SCHEDULE_RULE_KINDS)[number];
 
 /** Proposed initial bounds (doc 02 §6): 60 s to 365 days, integers only. */
@@ -50,7 +52,7 @@ export function isTerminalRunState(state: RunState): boolean {
   return RUN_TERMINAL_STATES.includes(state);
 }
 
-export const RUN_PHASES = ['scan', 'snapshot', 'submit', 'convert', 'index', 'finalize'] as const;
+export const RUN_PHASES = ['scan', 'snapshot', 'submit', 'convert', 'export', 'collect', 'finalize', 'index'] as const;
 export type RunPhase = (typeof RUN_PHASES)[number];
 
 export const RUN_TRIGGERS = ['schedule', 'manual', 'recovery'] as const;
@@ -71,6 +73,32 @@ export interface IntervalRule {
 
 export type ScheduleRule = DailyRule | IntervalRule;
 
+export const AUTOMATION_OUTPUT_FORMATS = ['txt', 'fields_xlsx', 'fields_csv', 'xlsx'] as const;
+export const scheduleRuleV2Schema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('once'), at_local: z.string().regex(/^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):[0-5]\d$/) }).strict(),
+  z.object({ kind: z.literal('daily'), times: z.array(localTimeSchema).min(1).max(24) }).strict(),
+  z.object({ kind: z.literal('weekly'), days: z.array(z.enum(['mon','tue','wed','thu','fri','sat','sun'])).min(1).max(7), times: z.array(localTimeSchema).min(1).max(24) }).strict(),
+  z.object({ kind: z.literal('monthly'), days_of_month: z.array(z.number().int().min(1).max(31)).min(1).max(31), times: z.array(localTimeSchema).min(1).max(24) }).strict(),
+  z.object({ kind: z.literal('interval'), every: z.number().int().min(1).max(525600), unit: z.enum(['minutes','hours','days']), anchor_at: z.string().datetime({ offset: true }) }).strict(),
+]);
+export type ScheduleRuleV2 = z.infer<typeof scheduleRuleV2Schema>;
+
+export const automationOutputsSchema = z.object({
+  formats: z.array(z.enum(AUTOMATION_OUTPUT_FORMATS)).min(1),
+  consolidated: z.object({ enabled: z.boolean(), format: z.enum(['xlsx','csv']), filename_template: z.string().min(1).max(120) }).strict(),
+  write_to_folder: z.object({ enabled: z.boolean(), root_id: z.string().min(1).nullable(), relative_path: z.string().max(1024), mirror_subfolders: z.boolean(), conflict: z.enum(['suffix','overwrite_generated','skip']) }).strict(),
+  collection_id: z.string().min(1).nullable(),
+}).strict().superRefine((value, ctx) => {
+  if (value.write_to_folder.enabled && !value.write_to_folder.root_id) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['write_to_folder','root_id'], message: 'Uma raiz de escrita autorizada é obrigatória.' });
+});
+export type AutomationOutputs = z.infer<typeof automationOutputsSchema>;
+export const folderTreeEntrySchema = z.object({ name: z.string(), relative_path: z.string(), pdf_count_direct: z.number().int().nonnegative(), has_children: z.boolean() }).strict();
+export type FolderTreeEntry = z.infer<typeof folderTreeEntrySchema>;
+export const sourceValidationV2Schema = z.object({ source_id: z.string(), ok: z.boolean(), available: z.boolean(), code: z.string().nullable(), message: z.string().nullable(), sample: z.array(z.object({ relative_path: z.string(), size_bytes: z.number(), mtime_ns: z.number() })), estimated_files: z.number(), estimated_bytes: z.number(), total_files: z.number().int().nonnegative(), total_bytes: z.number().nonnegative(), by_extension: z.record(z.string(), z.number().int().nonnegative()), truncated: z.boolean(), warnings: z.array(z.string()) });
+export type SourceValidationV2 = z.infer<typeof sourceValidationV2Schema>;
+export const automationSettingsSchema = z.object({ paused: z.boolean(), updated_at: z.string().nullable().optional() }).strict();
+export type AutomationSettings = z.infer<typeof automationSettingsSchema>;
+
 export interface ScheduleCreateRequest {
   name: string;
   source_id: string;
@@ -80,6 +108,7 @@ export interface ScheduleCreateRequest {
   overlap_policy: OverlapPolicy;
   options: Record<string, unknown> | null;
   index_collection_id: string | null;
+  outputs?: AutomationOutputs | null;
 }
 
 export interface ScheduleRecord extends ScheduleCreateRequest {
@@ -92,6 +121,7 @@ export interface ScheduleRecord extends ScheduleCreateRequest {
   next_run_at: string | null;
   created_at: string;
   updated_at: string;
+  rule_version?: number;
 }
 
 export interface SchedulePreviewResponse {
@@ -129,10 +159,6 @@ export interface AutomationEvent {
   payload: Record<string, unknown>;
   created_at: string;
 }
-
-const localTimeSchema = z
-  .string()
-  .regex(/^([01]\d|2[0-3]):([0-5]\d)$/, 'local_time deve ser HH:mm (00:00–23:59).');
 
 export const scheduleRuleSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('daily'), local_time: localTimeSchema }).strict(),

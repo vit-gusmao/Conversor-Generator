@@ -5,12 +5,17 @@ import {
   Get,
   HttpCode,
   HttpStatus,
+  UploadedFiles,
   Param,
   Post,
+  Put,
   Query,
   Res,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FilesInterceptor } from '@nestjs/platform-express';
+import { memoryStorage } from 'multer';
 import type { Response } from 'express';
 
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
@@ -19,9 +24,14 @@ import { ApiError } from '../../common/errors/api-error';
 import { ERROR_CODES } from '../../common/errors/error-codes';
 import type { AuthenticatedUser } from '../../common/request-context';
 import { OptionalJwtGuard } from '../../auth/guards/optional-jwt.guard';
+import { sha256Hex } from '../../common/fingerprint';
+import { ConverterClient } from '../conversions/converter.client';
 
 import { EngineProxyService } from './engine-proxy.service';
+import { registerAttachmentWhenEnqueued } from './attachment-registration';
 import { PrismaService } from '../../database/prisma.service';
+import { ConversionsService } from '../conversions/conversions.service';
+import type { UploadedPdfFile } from '../conversions/dto/conversion-response.dto';
 
 function requireUser(user: AuthenticatedUser | undefined): AuthenticatedUser {
   if (!user) throw ApiError.unauthenticated();
@@ -40,6 +50,8 @@ export class EngineProxyController {
   constructor(
     private readonly proxy: EngineProxyService,
     private readonly prisma: PrismaService,
+    private readonly conversions: ConversionsService,
+    private readonly converter: ConverterClient,
   ) {}
 
   @Get('capabilities')
@@ -141,8 +153,21 @@ export class EngineProxyController {
   }
 
   @Get('models/status')
-  modelStatus(): Promise<unknown> {
-    return this.proxy.json('/internal/v1/models/status');
+  modelStatus(@CurrentUser() user: AuthenticatedUser | undefined): Promise<unknown> {
+    const owner = requireUser(user);
+    return this.proxy.json('/internal/v1/models/status', { ownerId: owner.id });
+  }
+
+  @Get('assistant/status')
+  assistantStatus(@CurrentUser() user: AuthenticatedUser | undefined): Promise<unknown> {
+    const owner = requireUser(user);
+    return this.proxy.json('/internal/v1/models/status', { ownerId: owner.id });
+  }
+
+  @Get('models/activity')
+  modelActivity(@CurrentUser() user: AuthenticatedUser | undefined): Promise<unknown> {
+    const owner = requireUser(user);
+    return this.proxy.json('/internal/v1/runtime/activity', { ownerId: owner.id });
   }
 
   /* ------------------------------------------------------------------ */
@@ -169,6 +194,54 @@ export class EngineProxyController {
     });
   }
 
+  @Get('knowledge/collections/:collectionId')
+  async collection(
+    @Param('collectionId') collectionId: string,
+    @CurrentUser() user: AuthenticatedUser | undefined,
+  ): Promise<unknown> {
+    const owner = requireUser(user);
+    return this.proxy.json(`/internal/v1/knowledge/collections/${encodeURIComponent(collectionId)}`, { ownerId: owner.id });
+  }
+
+  @Get('knowledge/collections/:collectionId/documents')
+  async collectionDocuments(
+    @Param('collectionId') collectionId: string,
+    @CurrentUser() user: AuthenticatedUser | undefined,
+  ): Promise<unknown> {
+    const owner = requireUser(user);
+    return this.proxy.json(`/internal/v1/knowledge/collections/${encodeURIComponent(collectionId)}/documents`, { ownerId: owner.id });
+  }
+
+  @Post('knowledge/collections/:collectionId/documents')
+  @HttpCode(HttpStatus.CREATED)
+  async addCollectionDocument(
+    @Param('collectionId') collectionId: string,
+    @Body() body: unknown,
+    @CurrentUser() user: AuthenticatedUser | undefined,
+  ): Promise<unknown> {
+    const owner = requireUser(user);
+    const conversionId = String((body as { conversion_id?: unknown })?.conversion_id ?? '');
+    const conversion = await this.prisma.conversion.findFirst({ where: { id: conversionId, ownerId: owner.id, deletedAt: null }, select: { id: true, activeRunId: true } });
+    if (!conversion) throw ApiError.notFound({ resource: 'conversion' });
+    return this.proxy.json(`/internal/v1/knowledge/collections/${encodeURIComponent(collectionId)}/documents`, {
+      method: 'POST', ownerId: owner.id, body: { conversion_id: conversion.id, run_id: conversion.activeRunId },
+    });
+  }
+
+  @Delete('knowledge/collections/:collectionId/documents/:conversionId')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async removeCollectionDocument(
+    @Param('collectionId') collectionId: string,
+    @Param('conversionId') conversionId: string,
+    @CurrentUser() user: AuthenticatedUser | undefined,
+    @Res() res: Response,
+  ): Promise<void> {
+    const owner = requireUser(user);
+    await this.ownedConversion(owner.id, conversionId);
+    await this.proxy.json(`/internal/v1/knowledge/collections/${encodeURIComponent(collectionId)}/documents/${encodeURIComponent(conversionId)}`, { method: 'DELETE', ownerId: owner.id });
+    res.status(204).send();
+  }
+
   @Delete('knowledge/collections/:collectionId')
   @HttpCode(HttpStatus.NO_CONTENT)
   async deleteCollection(
@@ -182,74 +255,6 @@ export class EngineProxyController {
       { method: 'DELETE', ownerId: owner.id },
     );
     res.status(204).send();
-  }
-
-  @Post('knowledge/index-jobs')
-  @HttpCode(HttpStatus.ACCEPTED)
-  async createIndexJob(
-    @Body() body: unknown,
-    @CurrentUser() user: AuthenticatedUser | undefined,
-  ): Promise<unknown> {
-    const owner = requireUser(user);
-    // Full mode (T6): conversions live in Prisma, so the engine cannot resolve
-    // conversion_ids from its own tables. The gateway verifies ownership and
-    // hands the engine authorized references instead of raw ids.
-    const payload = (body ?? {}) as { conversion_ids?: unknown; source_paths?: unknown };
-    const conversionIds = Array.isArray(payload.conversion_ids)
-      ? payload.conversion_ids.map(String)
-      : [];
-    const documents: Array<Record<string, unknown>> = [];
-    let chunks = 0;
-    let failed = 0;
-    for (const conversionId of conversionIds) {
-      // The filename lives on the Document row; Conversion has no filename column.
-      const conversion = (await this.prisma.conversion.findFirst({
-        where: { id: conversionId, ownerId: owner.id, deletedAt: null },
-        include: { document: true },
-      })) as {
-        id: string;
-        documentId: string;
-        activeRunId: string | null;
-        document: { filename: string } | null;
-      } | null;
-      if (!conversion) {
-        documents.push({ conversion_id: conversionId, status: 'not_found', chunks: 0 });
-        failed += 1;
-        continue;
-      }
-      const result = (await this.proxy.json('/internal/v1/knowledge/authorized-index', {
-        method: 'POST',
-        body: {
-          owner_id: owner.id,
-          conversion_id: conversion.id,
-          document_id: conversion.documentId,
-          run_id: conversion.activeRunId,
-          filename: conversion.document?.filename ?? null,
-        },
-        ownerId: owner.id,
-      })) as { chunks?: number; status?: string };
-      documents.push({ conversion_id: conversion.id, ...result });
-      chunks += Number(result.chunks ?? 0);
-      if (result.status !== 'indexed') failed += 1;
-    }
-    return {
-      documents,
-      chunks,
-      failed,
-      indexed_at: new Date().toISOString(),
-      source: { conversion_ids: conversionIds, source_paths: payload.source_paths ?? [] },
-    };
-  }
-
-  @Get('knowledge/index-jobs/:jobId')
-  async indexJob(
-    @Param('jobId') jobId: string,
-    @CurrentUser() user: AuthenticatedUser | undefined,
-  ): Promise<unknown> {
-    const owner = requireUser(user);
-    return this.proxy.json(`/internal/v1/knowledge/index-jobs/${encodeURIComponent(jobId)}`, {
-      ownerId: owner.id,
-    });
   }
 
   /* ------------------------------------------------------------------ */
@@ -276,6 +281,110 @@ export class EngineProxyController {
     });
   }
 
+  @Get('chat/conversations/:conversationId/attachments')
+  async listAttachments(@Param('conversationId') conversationId: string, @CurrentUser() user: AuthenticatedUser | undefined): Promise<unknown> {
+    const owner = requireUser(user);
+    return this.proxy.json(`/internal/v1/chat/conversations/${encodeURIComponent(conversationId)}/attachments`, { ownerId: owner.id });
+  }
+
+  @Post('chat/conversations/:conversationId/attachments')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @UseInterceptors(FilesInterceptor('files', 10, { storage: memoryStorage(), limits: { files: 10, fileSize: 50 * 1024 * 1024 } }))
+  async uploadAttachments(
+    @Param('conversationId') conversationId: string,
+    @UploadedFiles() files: UploadedPdfFile[] | undefined,
+    @CurrentUser() user: AuthenticatedUser | undefined,
+  ): Promise<{ items: unknown[] }> {
+    const owner = requireUser(user);
+    if (!files?.length || files.length > 10) throw ApiError.badRequest(ERROR_CODES.INVALID_FILE, { reason: 'file_count' });
+    const items: unknown[] = [];
+    for (const file of files) {
+      const ext = file.originalname.split('.').pop()?.toLowerCase() ?? '';
+      if (['txt', 'md', 'csv', 'json'].includes(ext)) {
+        let text: string;
+        try { text = new TextDecoder('utf-8', { fatal: true }).decode(file.buffer); }
+        catch { text = new TextDecoder('windows-1252').decode(file.buffer); }
+        items.push(await this.proxy.json(`/internal/v1/chat/conversations/${encodeURIComponent(conversationId)}/attachments/text`, {
+          method: 'POST', ownerId: owner.id, body: { owner_id: owner.id, filename: file.originalname, text },
+        }));
+      } else if (['pdf', 'png', 'jpg', 'jpeg', 'webp', 'tif', 'tiff', 'xlsx'].includes(ext)) {
+        const idempotencyKey = `chat-attachment:${conversationId}:${sha256Hex(file.buffer)}`;
+        const created = await this.conversions.create(owner, file, idempotencyKey, undefined, 'chat_attachment');
+        const row = await this.prisma.conversion.findFirst({
+          where: { id: created.conversion_id, ownerId: owner.id, deletedAt: null },
+          select: {
+            id: true,
+            origin: true,
+            activeRunId: true,
+            document: { select: { id: true, filename: true, mimeType: true, sizeBytes: true, sha256: true, storageKey: true, pageCount: true } },
+          },
+        });
+        if (!row?.activeRunId || row.origin !== 'chat_attachment' || !row.document) {
+          throw ApiError.conflict(ERROR_CODES.NOT_READY, { resource: 'conversion_run' });
+        }
+        const run = await this.prisma.conversionRun.findFirst({
+          where: { id: row.activeRunId, conversionId: row.id },
+          select: { id: true, conversionId: true },
+        });
+        if (!run || run.conversionId !== row.id) {
+          throw ApiError.conflict(ERROR_CODES.NOT_READY, { resource: 'conversion_run' });
+        }
+        await this.converter.waitForRun(row.activeRunId, row.id);
+        const registerPath = '/internal/v1/chat/conversations/' + encodeURIComponent(conversationId) + '/attachments/register';
+        items.push(await registerAttachmentWhenEnqueued(() => this.proxy.json(registerPath, {
+          method: 'POST', ownerId: owner.id, body: {
+            owner_id: owner.id,
+            conversion_id: row.id,
+            run_id: run.id,
+            origin: row.origin,
+            document_id: row.document.id,
+            filename: row.document.filename,
+            mime_type: row.document.mimeType,
+            size_bytes: row.document.sizeBytes,
+            sha256: row.document.sha256,
+            storage_key: row.document.storageKey,
+            page_count: row.document.pageCount,
+          },
+        })));
+      } else throw ApiError.badRequest(ERROR_CODES.UNSUPPORTED_FORMAT, { extension: ext });
+    }
+    return { items };
+  }
+
+  @Delete('chat/conversations/:conversationId/attachments/:attachmentId')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async deleteAttachment(@Param('conversationId') conversationId: string, @Param('attachmentId') attachmentId: string, @CurrentUser() user: AuthenticatedUser | undefined, @Res() res: Response): Promise<void> {
+    const owner = requireUser(user);
+    await this.proxy.json(`/internal/v1/chat/conversations/${encodeURIComponent(conversationId)}/attachments/${encodeURIComponent(attachmentId)}`, { method: 'DELETE', ownerId: owner.id });
+    res.status(204).send();
+  }
+
+  @Post('chat/conversations/:conversationId/attachments/:attachmentId/retry')
+  @HttpCode(HttpStatus.ACCEPTED)
+  async retryAttachment(@Param('conversationId') conversationId: string, @Param('attachmentId') attachmentId: string, @CurrentUser() user: AuthenticatedUser | undefined): Promise<unknown> {
+    const owner = requireUser(user);
+    return this.proxy.json(`/internal/v1/chat/conversations/${encodeURIComponent(conversationId)}/attachments/${encodeURIComponent(attachmentId)}/retry`, { method: 'POST', ownerId: owner.id });
+  }
+
+  @Get('chat/conversations/:conversationId/documents')
+  async conversationDocuments(@Param('conversationId') conversationId: string, @CurrentUser() user: AuthenticatedUser | undefined): Promise<unknown> {
+    const owner = requireUser(user);
+    return this.proxy.json(`/internal/v1/chat/conversations/${encodeURIComponent(conversationId)}/documents`, { ownerId: owner.id });
+  }
+
+  @Put('chat/conversations/:conversationId/documents')
+  async replaceConversationDocuments(@Param('conversationId') conversationId: string, @Body() body: { documents?: Array<{ conversion_id?: unknown }> }, @CurrentUser() user: AuthenticatedUser | undefined): Promise<unknown> {
+    const owner = requireUser(user);
+    const ids = [...new Set((body?.documents ?? []).map((document) => String(document.conversion_id ?? '')))];
+    const documents: Array<{ conversion_id: string; run_id: string | null }> = [];
+    for (const id of ids) {
+      const row = await this.prisma.conversion.findFirst({ where: { id, ownerId: owner.id, deletedAt: null }, select: { id: true, activeRunId: true } });
+      if (!row) throw ApiError.notFound({ resource: 'conversion' });
+      documents.push({ conversion_id: row.id, run_id: row.activeRunId });
+    }
+    return this.proxy.json(`/internal/v1/chat/conversations/${encodeURIComponent(conversationId)}/documents`, { method: 'PUT', ownerId: owner.id, body: { documents } });
+  }
+
   @Get('chat/conversations/:conversationId')
   async conversation(
     @Param('conversationId') conversationId: string,
@@ -286,6 +395,12 @@ export class EngineProxyController {
       `/internal/v1/chat/conversations/${encodeURIComponent(conversationId)}`,
       { ownerId: owner.id },
     );
+  }
+
+  private async ownedConversion(ownerId: string, conversionId: string) {
+    const row = await this.prisma.conversion.findFirst({ where: { id: conversionId, ownerId, deletedAt: null }, select: { id: true } });
+    if (!row) throw ApiError.notFound({ resource: 'conversion' });
+    return row;
   }
 
   @Delete('chat/conversations/:conversationId')

@@ -11,7 +11,7 @@ import base64
 import hashlib
 import json
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import func, select
@@ -78,6 +78,10 @@ _IMAGE_SUFFIXES = {
 
 def now() -> datetime:
     return datetime.now(UTC)
+
+
+def _as_utc(value: datetime) -> datetime:
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
 def new_id(prefix: str) -> str:
@@ -298,7 +302,11 @@ def item_payload(
     status = effective_item_status(item, conversion_status)
     options = item.options_json if isinstance(item.options_json, dict) else {}
     kind = item.kind if item.kind in {"pdf", "image", "spreadsheet"} else "unknown"
-    available: list[str] = ["txt"] if kind == "image" else ["xlsx", "txt", "csv"]
+    available: list[str] = (
+        ["txt"]
+        if kind == "image"
+        else (["xlsx", "txt", "csv"] if kind == "spreadsheet" else settings.target_formats())
+    )
     if isinstance(options.get("target_formats"), list) and options["target_formats"]:
         available = [str(value) for value in options["target_formats"]]
     return {
@@ -334,10 +342,14 @@ def batch_payload(
 ) -> dict[str, Any]:
     resolved_counts = counts if counts is not None else _counts(session, batch.id)
     resolved_progress = progress if progress is not None else _progress(session, batch.id)
+    options = batch.options_json if isinstance(batch.options_json, dict) else {}
     return {
         "batch_id": batch.id,
         "status": batch.status,
         "client_batch_key": batch.client_batch_key,
+        "name": batch.name,
+        "options": options,
+        "auto_seal": bool(getattr(batch, "auto_seal", False)),
         "counts": resolved_counts,
         "progress": resolved_progress,
         "created_at": iso_utc(batch.created_at),
@@ -383,7 +395,15 @@ class BatchService:
     """Persistent batch lifecycle. Every method takes the resolved owner."""
 
     # -- create / read up to seal -----------------------------------------
-    def create_batch(self, *, owner_id: str, client_batch_key: str) -> dict[str, Any]:
+    def create_batch(
+        self,
+        *,
+        owner_id: str,
+        client_batch_key: str,
+        name: str | None = None,
+        options: dict[str, Any] | None = None,
+        auto_seal: bool = True,
+    ) -> dict[str, Any]:
         key = (client_batch_key or "").strip()
         if not key or len(key) > 128:
             raise ApiError(
@@ -409,6 +429,9 @@ class BatchService:
                 id=new_id("batch"),
                 owner_id=owner_id,
                 client_batch_key=key,
+                name=(name or "")[:200] or None,
+                options_json=options or None,
+                auto_seal=bool(auto_seal),
                 status="accepting",
                 version=1,
             )
@@ -447,6 +470,61 @@ class BatchService:
         try:
             batch = self._load(session, owner_id, batch_id)
             self._refresh_status(session, batch)
+            return batch_payload(session, batch)
+        finally:
+            session.close()
+
+    def list_batches(
+        self, *, owner_id: str, cursor: str | None = None, limit: int | None = None
+    ) -> dict[str, Any]:
+        size = clamp_limit(limit)
+        decoded = decode_cursor(cursor)
+        if cursor and (decoded is None or not isinstance(decoded.get("id"), str)):
+            raise ApiError(400, "INVALID_CURSOR", "Cursor de lotes inválido.")
+        session = get_session_factory()()
+        try:
+            query = select(PublicBatchRow).where(PublicBatchRow.owner_id == owner_id)
+            if decoded:
+                query = query.where(PublicBatchRow.id < decoded["id"])
+            rows = session.execute(
+                query.order_by(PublicBatchRow.id.desc()).limit(size + 1)
+            ).scalars().all()
+            page = rows[:size]
+            return {
+                "items": [batch_payload(session, row) for row in page],
+                "next_cursor": encode_cursor({"id": page[-1].id}) if len(rows) > size and page else None,
+            }
+        finally:
+            session.close()
+
+    def update_batch(
+        self,
+        *,
+        owner_id: str,
+        batch_id: str,
+        values: dict[str, Any],
+        fields_set: set[str],
+    ) -> dict[str, Any]:
+        session = get_session_factory()()
+        try:
+            batch = self._load(session, owner_id, batch_id, lock=True)
+            if batch.sealed_at is not None or batch.status != "accepting":
+                raise ApiError(409, "BATCH_NOT_OPEN", "Só é possível editar um lote enquanto ele aceita arquivos.")
+            if "name" in fields_set:
+                batch.name = (values.get("name") or "")[:200] or None
+            if "options" in fields_set:
+                batch.options_json = values.get("options") or None
+            if "auto_seal" in fields_set and values.get("auto_seal") is not None:
+                batch.auto_seal = bool(values["auto_seal"])
+            batch.version = int(batch.version or 1) + 1
+            batch.updated_at = now()
+            emit_event(
+                session,
+                batch,
+                message="Configurações do lote atualizadas.",
+                payload={"changed": sorted(fields_set)},
+            )
+            session.commit()
             return batch_payload(session, batch)
         finally:
             session.close()
@@ -557,6 +635,7 @@ class BatchService:
             )
             session.add(item)
             session.flush()
+            batch.last_item_at = now()
 
             upload = PublicUploadSessionRow(
                 id=new_id("upl"),
@@ -694,10 +773,93 @@ class BatchService:
             session.close()
 
     # -- seal / cancel / retry --------------------------------------------
-    def seal(self, *, owner_id: str, batch_id: str) -> dict[str, Any]:
+    def auto_seal_idle(self, *, at: datetime | None = None, idle_seconds: int = 120) -> int:
+        """Seal idle auto-seal batches once every registered upload is terminal."""
+        moment = at or now()
+        cutoff = moment - timedelta(seconds=max(1, int(idle_seconds)))
+        session = get_session_factory()()
+        try:
+            candidates = session.execute(
+                select(PublicBatchRow.id, PublicBatchRow.owner_id).where(
+                    PublicBatchRow.auto_seal.is_(True),
+                    PublicBatchRow.sealed_at.is_(None),
+                    PublicBatchRow.cancel_requested_at.is_(None),
+                    PublicBatchRow.last_item_at.is_not(None),
+                )
+            ).all()
+        finally:
+            session.close()
+        sealed = 0
+        for batch_id, owner_id in candidates:
+            try:
+                result = self.seal(
+                    owner_id=str(owner_id),
+                    batch_id=str(batch_id),
+                    _auto_seal_cutoff=cutoff,
+                )
+            except ApiError as error:
+                if error.code in {"BATCH_HAS_PENDING_UPLOADS", "BATCH_NOT_OPEN", "BATCH_CANCELLED"}:
+                    continue
+                raise
+            if result.get("sealed_at"):
+                sealed += 1
+        self.create_completed_consolidated_bundles()
+        return sealed
+
+    def create_completed_consolidated_bundles(self, *, limit: int = 200) -> int:
+        """Create idempotent consolidated packages for sealed terminal batches."""
+        session = get_session_factory()()
+        try:
+            batches = session.execute(
+                select(PublicBatchRow).where(
+                    PublicBatchRow.sealed_at.is_not(None),
+                    PublicBatchRow.cancel_requested_at.is_(None),
+                ).order_by(PublicBatchRow.sealed_at).limit(min(max(int(limit), 1), 1000))
+            ).scalars().all()
+            candidates = []
+            for batch in batches:
+                options = batch.options_json if isinstance(batch.options_json, dict) else {}
+                consolidate = options.get("consolidate")
+                if not (isinstance(consolidate, dict) and consolidate.get("enabled")):
+                    continue
+                counts = _counts(session, batch.id)
+                total = int(counts.get("total_items", 0))
+                terminal = sum(int(counts.get(key, 0)) for key in _TERMINAL_COUNT_KEYS)
+                if total > 0 and terminal >= total:
+                    candidates.append((batch.owner_id, batch.id, consolidate))
+        finally:
+            session.close()
+        created = 0
+        for owner_id, batch_id, options in candidates:
+            if _create_consolidated_bundle(
+                owner_id=str(owner_id), batch_id=str(batch_id), options=options
+            ):
+                created += 1
+        return created
+
+    def seal(
+        self,
+        *,
+        owner_id: str,
+        batch_id: str,
+        _auto_seal_cutoff: datetime | None = None,
+    ) -> dict[str, Any]:
         session = get_session_factory()()
         try:
             batch = self._load(session, owner_id, batch_id, lock=True)
+            if _auto_seal_cutoff is not None:
+                last_item_at = batch.last_item_at
+                if (
+                    not batch.auto_seal
+                    or last_item_at is None
+                    or _as_utc(last_item_at) > _as_utc(_auto_seal_cutoff)
+                ):
+                    return {
+                        "batch_id": batch.id,
+                        "status": batch.status,
+                        "sealed_at": None,
+                        "message": "O lote ainda não atingiu o intervalo de inatividade.",
+                    }
             if batch.sealed_at is not None:
                 return {
                     "batch_id": batch.id,
@@ -735,11 +897,25 @@ class BatchService:
                 payload={"counts": counts},
             )
             session.commit()
+            options = batch.options_json if isinstance(batch.options_json, dict) else {}
+            consolidate = options.get("consolidate") if isinstance(options, dict) else None
+            bundle_id = None
+            terminal_count = sum(int(counts.get(key, 0)) for key in _TERMINAL_COUNT_KEYS)
+            if (
+                isinstance(consolidate, dict)
+                and consolidate.get("enabled")
+                and int(counts.get("total_items", 0)) > 0
+                and terminal_count >= int(counts.get("total_items", 0))
+            ):
+                bundle_id = _create_consolidated_bundle(
+                    owner_id=owner_id, batch_id=batch.id, options=consolidate
+                )
             return {
                 "batch_id": batch.id,
                 "status": batch.status,
                 "sealed_at": iso_utc(batch.sealed_at),
                 "message": "Lote selado.",
+                "consolidated_bundle_id": bundle_id,
             }
         finally:
             session.close()
@@ -958,8 +1134,6 @@ class BatchService:
 
 
 def _ttl():
-    from datetime import timedelta
-
     return timedelta(hours=settings.upload_session_ttl_hours)
 
 
@@ -974,6 +1148,58 @@ def _next_part(session: Session, upload_id: str | None) -> int:
         )
     ).scalar()
     return int(highest) + 1 if highest is not None else 0
+
+
+def _create_consolidated_bundle(*, owner_id: str, batch_id: str, options: dict) -> str | None:
+    """Queue one idempotent consolidated package for a terminal batch."""
+    import hashlib
+
+    from bundles.models import BundleRequest
+    from bundles.service import BundleError, BundleService
+
+    session = get_session_factory()()
+    try:
+        rows = (
+            session.execute(
+                select(PublicBatchItemRow.conversion_id)
+                .where(
+                    PublicBatchItemRow.batch_id == batch_id,
+                    PublicBatchItemRow.conversion_id.is_not(None),
+                )
+                .order_by(PublicBatchItemRow.ordinal)
+            )
+            .scalars()
+            .all()
+        )
+    finally:
+        session.close()
+    if not rows:
+        return None
+    options_hash = hashlib.sha256(
+        json.dumps(options, sort_keys=True, ensure_ascii=False).encode()
+    ).hexdigest()[:12]
+    service = BundleService()
+    try:
+        bundle = service.create(
+            BundleRequest(
+                owner_id=owner_id,
+                kind="consolidated",
+                conversion_ids=list(rows),
+                batch_id=batch_id,
+                consolidated_format=str(options.get("format") or "xlsx").lower(),
+                options={
+                    "one_row_per_document": bool(options.get("one_row_per_document", False)),
+                },
+                idempotency_key=f"batch:{batch_id}:{options_hash}",
+            )
+        )
+        if bundle.get("status") == "queued":
+            bundle = service.enqueue(bundle["bundle_id"])
+        return bundle.get("bundle_id")
+    except BundleError as error:
+        if error.code == "BUNDLE_EMPTY":
+            return None
+        raise
 
 
 __all__ = [

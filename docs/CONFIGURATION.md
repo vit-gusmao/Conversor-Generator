@@ -142,7 +142,7 @@ Caminhos relativos a `services/converter/`. Os nomes de variável são os aliase
 |---|---|---|---|---|---|
 | `CONVERTER_QUEUE` | `inline` | `jobqueue/__init__.py` | ativo | `inline` executa em threads do próprio processo. `celery` usa Celery com Redis. | Qualquer valor diferente de `celery` é tratado como `inline`. |
 | `CONVERTER_WORKERS` | `2` | `jobqueue/inline.py`; `jobqueue/scheduler.py` | ativo com `inline` | Número de execuções em paralelo no modo `inline`. | No Compose o motor define `1`, e o worker Celery usa `-c 2`. |
-| `CONVERTER_TASK_TIMEOUT_SECONDS` | `0` | `jobqueue/inline.py`; `engine/ocr/engines.py`; `worker/celery_app.py` | ativo | Prazo global por documento. `0` desativa o prazo. | O mesmo valor é passado como timeout ao Tesseract. |
+| `CONVERTER_TASK_TIMEOUT_SECONDS` | `0` | `jobqueue/inline.py`; `worker/celery_app.py` | ativo | Prazo global por documento. `0` desativa o prazo. | Cada chamada ao MiniCPM continua limitada por `OCR_VLM_TIMEOUT_SECONDS`. |
 | `REDIS_URL` | `redis://localhost:6379/0` | `jobqueue/celery_queue.py`; `worker/celery_app.py` | ativo só com `celery` | Broker e backend do Celery. | Sem efeito no modo `inline`. |
 
 ### Fontes e automação
@@ -172,7 +172,7 @@ Caminhos relativos a `services/converter/`. Os nomes de variável são os aliase
 | `CONVERTER_MAX_JOB_MEGAPIXELS` | `200.0` | `ingestion/image_input.py`; `api/capabilities.py` | ativo | Megapixels somados de um trabalho. | Guarda de recurso. |
 | `UPLOAD_MAX_BYTES` | `52428800` (50 MiB) | `config.py` (`max_bytes()`); `api/service.py` (`POST /conversions`) | ativo | Limite do envio simples de arquivo único no motor. O efetivo é o menor entre este valor e `CONVERTER_MAX_PDF_BYTES` (`FILE_TOO_LARGE`, HTTP 400). | Lotes e envio por partes **não** têm teto de tamanho de documento no motor (`api/batch_service.py`). No NestJS, o mesmo nome limita o corpo da requisição e o envio legado de arquivo único; o teto por item de lote é `UPLOAD_MAX_FILE_BYTES`, sem teto por padrão. Veja [API pública](#api-pública-nestjs). |
 | `UPLOAD_MAX_PAGES` | nenhum | `config.py` (`max_pages()`) | obsoleto | Teto de páginas legado no motor. | Mesma regra de `CONVERTER_MAX_PAGES`. No NestJS, a regra é outra: ver [API pública](#api-pública-nestjs). |
-| `CONVERTER_TARGET_FORMATS` | `xlsx,txt,csv` | `config.py` (`target_formats()`); `worker/tasks.py`; `api/service.py` | ativo | Formatos gerados quando a conversão não pede nenhum. | Valores fora de `xlsx`, `txt` e `csv` são ignorados. Se nada sobrar, usa `xlsx`. Imagens geram só `txt`. |
+| `CONVERTER_TARGET_FORMATS` | `xlsx,txt,csv,fields_xlsx,fields_csv` | `config.py` (`target_formats()`); `worker/tasks.py`; `api/service.py` | ativo | Formatos gerados quando a conversão não pede nenhum. | Formatos válidos: XLSX completo, TXT, CSV de tabelas, planilha de campos e CSV de campos. Imagens geram só TXT. |
 
 ### PDFs grandes e lotes
 
@@ -186,49 +186,51 @@ Caminhos relativos a `services/converter/`. Os nomes de variável são os aliase
 | `UPLOAD_CONCURRENCY` | `3` | `config.py` (campo `upload_concurrency`) | lido mas sem efeito | Paralelismo de envio. | Nenhum leitor no motor. A web usa 3 fixo (`MAX_PARALLEL_TRANSFERS`). |
 | `CHECKPOINT_REUSE_ENABLED` | `true` | `engine/pipeline.py` | ativo | Reaproveita os checkpoints por página quando a mesma execução é retomada. | |
 | `CONVERTER_PAGE_WINDOW` | `25` | `config.py` | lido mas sem efeito | Janela de páginas por checkpoint. | Sem leitor. |
-| `(removido: o timeout por chamada é OCR_VLM_TIMEOUT_SECONDS)` | `300` | `config.py` | lido mas sem efeito | Timeout de uma chamada de OCR. | Sem leitor. O timeout efetivo é `OCR_VLM_TIMEOUT_SECONDS` no MiniCPM-OCR e `CONVERTER_TASK_TIMEOUT_SECONDS` no Tesseract. |
 
 ### OCR híbrido (MiniCPM-OCR + PP-DocLayoutV3)
 
 | Variável | Padrão | Lido em | Status | O que faz | Observações |
 |---|---|---|---|---|---|
 | `CONVERTER_RENDER_DPI` | `300` | `engine/ocr/ocr_runner.py`; `engine/ocr/rasterize.py`; `worker/tasks.py` | ativo | DPI usado para rasterizar páginas antes do OCR. | No caminho de OCR observado, o `ocr.dpi` de cada conversão não é passado: vale este valor. Veja [Opções por conversão](#opções-por-conversão). |
-| `CONVERTER_OCR_ENABLED` | `true` | `config.py`; `api/service.py`; `worker/tasks.py`; `api/internal_routes.py` | ativo | Valor padrão de `ocr.enabled`. | |
+| `CONVERTER_OCR_ENABLED` | `true` | `config.py`; `api/service.py`; `worker/tasks.py`; `api/internal_routes.py` | ativo | Padrão de `ocr.enabled`. | PDFs não podem desligar o OCR; `false` falha com `HYBRID_REQUIRED`. |
 | `CONVERTER_OCR_MIN_CONFIDENCE` | `0.45` | `engine/ocr/ocr_runner.py` | ativo | Confiança mínima de uma palavra reconhecida. | |
 | `CONVERTER_OCR_MAX_PIXELS` | `40000000` | `engine/ocr/rasterize.py` | ativo | Teto de pixels de uma página rasterizada. Acima disso, a escala é reduzida. | |
 | `CONVERTER_MAX_FALLBACK_ATTEMPTS` | `2` | `engine/ocr/ocr_runner.py` | ativo | Tentativas extras com imagem melhorada quando o OCR falha. | Total de tentativas = valor + 1. |
-| `CONVERTER_OCR_ENGINE` | vazio (automático) | `engine/ocr/engines.py` (`os.getenv`) | ativo, só variável de processo | Motor preferido: `minicpm-ocr` (híbrido), `rapidocr` ou `tesseract`. | Se o preferido não estiver disponível, a ordem padrão é usada. Sem nenhum motor, a região fica sem texto e registra `OCR_UNAVAILABLE`. |
-| `TESSERACT_CMD` | vazio (usa o PATH) | `engine/ocr/engines.py` (`os.environ`) | ativo, só variável de processo | Caminho do executável do Tesseract. | No Windows, se não estiver no PATH, o motor procura em `C:\Program Files\Tesseract-OCR\` e `C:\Program Files (x86)\Tesseract-OCR\` e define a variável sozinho. |
-| `OCR_VLM_ENABLED` | `true` | `engine/pipeline.py` | ativo | Liga/desliga o pipeline híbrido obrigatório (perfil desktop). Desligado, páginas digitalizadas falham com aviso explícito. | A sonda de disponibilidade é cacheada no motor (`engine/ocr/minicpm.py`, 60 s). |
+| `CONVERTER_OCR_ENGINE` | vazio | `engine/ocr/engines.py` (`os.getenv`) | ativo em caminhos internos/legados | Preferência de motor para rotas de OCR não híbridas. | Não altera o OCR híbrido obrigatório das conversões PDF. |
+| `OCR_VLM_ENABLED` | `true` | `engine/pipeline.py` | ativo | Deve permanecer ligado para conversões PDF. | Se desligado, a conversão falha com `HYBRID_REQUIRED`; não há degradação para somente texto nativo. |
 | `OCR_VLM_HOST` | `127.0.0.1` | `engine/pipeline.py` + `engine/ocr/minicpm.py` | ativo | Host do Ollama. | |
 | `OCR_VLM_PORT` | `11434` | `engine/pipeline.py` + `engine/ocr/minicpm.py` | ativo | Porta do Ollama. | |
-| `OCR_VLM_MODEL (padrão openbmb/minicpm-ocr1.0:f16)` | `glm-ocr:latest` | `engine/pipeline.py` + `engine/ocr/minicpm.py` | ativo | Modelo usado no Ollama. | |
+| `OCR_VLM_MODEL` | `openbmb/minicpm-ocr1.0:f16` | `engine/pipeline.py` + `engine/ocr/minicpm.py` | ativo | Modelo obrigatório usado pelo Ollama via `/api/chat`. | Instale com `ollama pull openbmb/minicpm-ocr1.0:f16`. |
 | `OCR_VLM_TIMEOUT_SECONDS` | `300` | `engine/pipeline.py` + `engine/ocr/minicpm.py` | ativo | Timeout de cada chamada ao Ollama, em segundos. | É o timeout de OCR que de fato vale. |
 | `OCR_VLM_NUM_CTX` | `8192` | `engine/pipeline.py` + `engine/ocr/minicpm.py` | ativo | Janela de contexto enviada ao modelo. | |
 | `OCR_VLM_NUM_PREDICT` | `4096` | `engine/pipeline.py` + `engine/ocr/minicpm.py` | ativo | Máximo de tokens gerados por página. | |
-| `OCR_VLM_KEEP_ALIVE` | `30m` | `engine/pipeline.py` + `engine/ocr/minicpm.py` | ativo | Tempo que o modelo permanece carregado no Ollama. | |
+| `OCR_VLM_KEEP_ALIVE` | `0` | `engine/pipeline.py` + `engine/ocr/minicpm.py` | fixo | Descarrega o modelo imediatamente após cada resposta de OCR. | Valores diferentes de `0` são rejeitados na inicialização; o payload de cada chamada envia esse valor explicitamente. |
 | `OCR_VLM_NUM_GPU` | vazio (automático) | `engine/pipeline.py` + `engine/ocr/minicpm.py` | ativo | Número de camadas na GPU. Vazio deixa o Ollama decidir. | Verifique com `ollama ps`. |
-| `(removido: confiança derivada do alinhamento)` | `0.90` | `engine/pipeline.py` + `engine/ocr/minicpm.py` | ativo | Confiança constante atribuída às palavras do modelo de visão. | O modelo não fornece confiança por palavra. |
-| `GLMOCR_PROBE_CACHE_SECONDS` | `60` | `engine/pipeline.py` + `engine/ocr/minicpm.py` | ativo | Tempo em cache da verificação de disponibilidade do Ollama. | |
+| `LAYOUT_MODEL_DIR` | `{data_dir}/models/layout/pp-doclayoutv3` | `config.py`; `engine/hybrid/layout_detector.py` | ativo | Diretório do PP-DocLayoutV3. | Instale os arquivos preparados com `pdf2x models install-layout --from-dir <pasta>`. |
+| `LAYOUT_BACKEND` | `auto` | `config.py`; `engine/hybrid/layout_detector.py` | ativo | `auto`, `onnx` ou `transformers`. | `auto` tenta ONNX Runtime e depois Transformers; o fallback requer `pip install -e ".[layout-dev]"` (inclui torchvision) e pode rodar em CPU. `fake` é reservado a testes internos. |
+| `HYBRID_STRICT` | `true` | `config.py`; `engine/pipeline.py` | obrigatório | Mantém preflight estrito de PyMuPDF, layout, Ollama e MiniCPM. | Valor `false` é rejeitado na inicialização. |
+| `OCR_VLM_MAX_CONCURRENT` | `1` | `llm/coordinator.py` | ativo | Limita chamadas OCR simultâneas. | O coordenador serializa OCR e assistente dentro do mesmo processo; em implantações com processos distintos, `OLLAMA_MAX_LOADED_MODELS=1` deve ser configurado no servidor Ollama. |
 
 ### Assistente
 
-O assistente é opcional. Desligado por padrão, ele não afeta as conversões.
+O assistente é opcional e vem habilitado por padrão. Conversões não dependem dele.
 
 | Variável | Padrão | Lido em | Status | O que faz | Observações |
 |---|---|---|---|---|---|
-| `ASSISTANT_ENABLED` | `false` | `assistant/service.py`; `api/capabilities.py` | ativo | Liga o assistente. | Precisa do Ollama com os modelos abaixo. |
+| `ASSISTANT_ENABLED` | `true` | `assistant/service.py`; `api/capabilities.py` | ativo | Liga o assistente. | Precisa do Ollama com o Qwen3.5 9B instalado. |
 | `ASSISTANT_PROVIDER` | `ollama` | `assistant/service.py` | só informativo | Nome do provedor. | Só o Ollama existe. Não há ramificação por este valor. |
 | `ASSISTANT_HOST` | `127.0.0.1` | `assistant/ollama_client.py`; `assistant/service.py` | ativo | Host do Ollama para o assistente. | Também define se a instância é reportada como local. |
 | `ASSISTANT_PORT` | `11434` | `assistant/ollama_client.py` | ativo | Porta do Ollama para o assistente. | |
-| `ASSISTANT_MODEL` | `qwen3.5:4b` | `assistant/ollama_client.py`; `assistant/service.py` | ativo | Modelo de chat. | |
-| `ASSISTANT_CONTEXT_TOKENS` | `8192` | `assistant/ollama_client.py` | ativo | Janela de contexto do chat (`num_ctx`). | |
-| `ASSISTANT_MAX_OUTPUT_TOKENS` | `1024` | `assistant/ollama_client.py` | ativo | Máximo de tokens na resposta (`num_predict`). | |
+| `ASSISTANT_MODEL` | `qwen3.5:9b-q4_K_M` | `assistant/ollama_client.py`; `assistant/service.py` | ativo | Modelo de chat. | Modelos legados `qwen3.5:4b` e `nomic-embed-text` são rejeitados. Instale com `ollama pull qwen3.5:9b-q4_K_M`. |
+| `ASSISTANT_CONTEXT_TOKENS` | `4096` | `assistant/ollama_client.py`; `assistant/context_budget.py` | ativo | Janela de contexto do chat (`num_ctx`). | Padrão alinhado ao tier Ollama abaixo de 24 GiB VRAM; aumente explicitamente se o host tiver memória suficiente. O orçamento reserva a saída e limita o histórico. |
+| `ASSISTANT_MAX_OUTPUT_TOKENS` | `2048` | `assistant/ollama_client.py`; `assistant/context_budget.py` | ativo | Máximo de tokens na resposta (`num_predict`). | |
+| `ASSISTANT_TEMPERATURE` | `0.2` | `assistant/ollama_client.py` | ativo | Temperatura da geração. | |
+| `ASSISTANT_KEEP_ALIVE` | `0` | `assistant/ollama_client.py` | fixo | Descarrega o modelo imediatamente após cada resposta de chat/mapa. | Valores diferentes de `0` são rejeitados na inicialização; `keep_alive` por chamada prevalece sobre o padrão do servidor Ollama. |
 | `ASSISTANT_TIMEOUT_SECONDS` | `120` | `assistant/ollama_client.py` | ativo | Timeout de uma resposta. | |
-| `ASSISTANT_MAX_CONCURRENT` | `1` | `api/knowledge_routes.py` | ativo | Respostas simultâneas do assistente. | |
+| `ASSISTANT_MAX_CONCURRENT` | `1` | `api/knowledge_routes.py`; `llm/coordinator.py` | ativo | Limite de respostas simultâneas do chat. | O endpoint aplica o semáforo; o coordenador serializa OCR e chat dentro do mesmo processo. Configure `OLLAMA_MAX_LOADED_MODELS=1` no processo Ollama para impor o teto de modelos residentes entre processos. |
 | `ASSISTANT_THINKING` | `false` | `assistant/ollama_client.py` | ativo | Ativa o fluxo de raciocínio do Qwen3.5. | Deixar desligado evita que a resposta fique sem tokens. |
-| `EMBEDDING_MODEL` | `nomic-embed-text` | `assistant/ollama_client.py`; `assistant/service.py` | ativo | Modelo de embeddings para busca. | Instale com `ollama pull nomic-embed-text`. |
 | `ASSISTANT_REQUIRE_SOURCES` | `true` | `assistant/service.py` | ativo | Exige citações de fonte nas respostas. | Sem citações, o assistente devolve um aviso de evidência insuficiente, em vez de uma resposta. |
+| `ASSISTANT_SEND_IMAGES` | `true` | `assistant/service.py` | ativo | Envia imagens anexadas à mensagem original para o modelo de visão. | Máximo de quatro originais por mensagem; lado máximo de 1536 px. O texto extraído continua disponível quando desligado. |
 
 ### Segurança
 
@@ -251,7 +253,7 @@ Variáveis usadas pelo aplicativo Windows (`apps/desktop`, que as passa ao backe
 | `CONVERTER_HOST` | `127.0.0.1` | `desktop_entry.py` | ativo no entry point do desktop | Interface de bind do backend empacotado. | |
 | `CONVERTER_READINESS_FILE` | nenhum | `desktop_entry.py` (`--readiness-file`) | ativo | Arquivo em que o backend publica `{port, boot_id, version}`. | Gravado de forma atômica (arquivo temporário e renomeação). |
 | `WORK_DIR`, `LOG_DIR`, `WEB_DIST_DIR` | derivados de `APP_DATA_DIR` (`work/`, `logs/`) | `runtime/paths.py` | ativo | Pastas de trabalho e de logs do runtime; `WEB_DIST_DIR` aponta para a SPA do pacote. | Quando ausentes, valem os derivados. Os caminhos são aplicados ao ambiente do processo na inicialização. |
-| `CG_VENV_DIR` | `services\converter\.venv` | `starter-local-server.cmd` | ativo no starter | Pasta do venv criado pelo inicializador. | Lida do ambiente do processo. |
+| `CG_VENV_DIR` | `services\converter\.venv` | `starter-local-server.cmd` | ativo no starter | Venv explícito escolhido pelo operador. | Lida do ambiente do processo. Um diretório inexistente pode ser criado; um existente inválido/desatualizado é preservado e causa erro. Sem override, um venv compartilhado inválido/desatualizado usa fallback isolado em `services\converter\.venv-launcher-<hash-do-pyproject>`. |
 | `CG_NOPAUSE` | nenhum | `starter-local-server.cmd` | ativo no starter | Com `1`, não aguarda tecla em caso de erro. | Uso automatizado. |
 
 Detalhes de operação do aplicativo estão em [DESKTOP](DESKTOP.md).
@@ -451,9 +453,9 @@ Estas opções vêm no corpo da requisição de conversão e seguem `ConversionO
 | Campo | Valores | Padrão | Status | Observações |
 |---|---|---|---|---|
 | `schema_version` | `2` | `2` | ativo | Única versão aceita. |
-| `target_formats` | lista de `xlsx`, `txt`, `csv` | PDF: `xlsx`, `txt`, `csv`. Imagem: `txt`. | ativo | Lista vazia é recusada. Imagens só geram `txt`. Pedir `xlsx` ou `csv` para imagem é recusado. |
-| `ocr.enabled` | `true` ou `false` | `true` (ou `CONVERTER_OCR_ENABLED`) | ativo | Desliga o OCR da conversão. |
-| `ocr.languages` | lista de códigos, até 8 | `["por", "eng"]` | aceito, sem efeito | Não é usada. O Tesseract recebe `por+eng` fixo; nenhum chamador passa `lang`. |
+| `target_formats` | `xlsx`, `txt`, `csv`, `fields_xlsx`, `fields_csv` | PDF/planilha: todos; imagem: `txt`. | ativo | Lista vazia é recusada. Imagens só geram `txt`. |
+| `ocr.enabled` | `true` ou `false` | `true` | ativo | Para PDFs deve permanecer `true`; `false` resulta em `HYBRID_REQUIRED`. |
+| `ocr.languages` | lista de códigos, até 8 | `["por", "eng"]` | aceito, sem efeito | Não é usada pelo MiniCPM-OCR. |
 | `ocr.dpi` | inteiro de 72 a 600, ou nulo | nulo (usa `CONVERTER_RENDER_DPI`) | aceito, sem efeito na rasterização | Entra na chave de checkpoint, mas no caminho de OCR observado a página é rasterizada sem este valor. |
 | `ocr.strategy` | `auto`, `native`, `ocr`, `hybrid` | `auto` | aceito, sem efeito | Não é lida pelo motor. |
 | `text.newline` | `lf`, `crlf` | `lf` | ativo | Fim de linha do TXT. |
@@ -473,15 +475,17 @@ Estas opções vêm no corpo da requisição de conversão e seguem `ConversionO
 
 ## Receitas
 
-### Standalone local, OCR com Tesseract
+### Standalone local, OCR híbrido obrigatório
 
-1. Instale o Tesseract com o pacote de português. No Windows, o instalador padrão é encontrado sozinho em `C:\Program Files\Tesseract-OCR\`. Se estiver em outro lugar, defina `TESSERACT_CMD` **como variável de processo**:
+1. Instale o Ollama e o MiniCPM-OCR. Prepare/exporte os arquivos do PP-DocLayoutV3 e instale-os com o CLI:
 
    ```
-   $env:TESSERACT_CMD="<caminho-do-tesseract>\tesseract.exe"
+   ollama pull openbmb/minicpm-ocr1.0:f16
+   cd services\converter
+   .venv\Scripts\pdf2x models install-layout --from-dir <pasta-do-modelo>
    ```
 
-2. Crie o ambiente e instale o motor:
+2. Crie o ambiente e instale as dependências do motor:
 
    ```
    cd services\converter
@@ -504,29 +508,15 @@ Estas opções vêm no corpo da requisição de conversão e seguem `ConversionO
 
    A porta `CONVERTER_PORT` não muda nada: o uvicorn recebe `--port` na linha de comando.
 
-### GLM-OCR com GPU, via Ollama
-
-1. Instale o Ollama e o modelo:
-
-   ```
-   ollama pull glm-ocr:latest
-   ollama serve
-   ```
-
-2. Confira a GPU: `ollama ps` mostra os modelos carregados e o processador usado.
-
-3. Nada mais é necessário: `GLMOCR_*` já têm padrões válidos. O motor escolhe o GLM-OCR quando o Ollama responde e o modelo existe. Para forçar o Tesseract como preferido, defina `CONVERTER_OCR_ENGINE=tesseract` como variável de processo. Se ele não estiver disponível, a ordem padrão é usada.
-
 ### Assistente local
 
 1. Instale os modelos:
 
    ```
-   ollama pull qwen3.5:4b
-   ollama pull nomic-embed-text
+   ollama pull qwen3.5:9b-q4_K_M
    ```
 
-2. No `.env`, defina `ASSISTANT_ENABLED=true` e reinicie o motor. Mantenha `ASSISTANT_THINKING=false`.
+2. No `.env`, mantenha `ASSISTANT_ENABLED=true` e reinicie o motor. Mantenha `ASSISTANT_THINKING=false`. O assistente lê os text plans diretamente e verifica citações por página; não requer modelo de embeddings.
 
 ### Modo full local
 
@@ -594,7 +584,7 @@ A interface fica em `http://localhost:8080`. Para mudar a porta, defina `WEB_POR
 Itens que o código contradiz ou que podem surpreender quem lê a configuração.
 
 1. **Teto de páginas no motor.** `CONVERTER_MAX_PAGES` e `UPLOAD_MAX_PAGES` nunca recusam nem truncam documentos no motor. Com `LARGE_DOCUMENT_PIPELINE_ENABLED=false`, o inspetor só registra um aviso. No NestJS, `UPLOAD_MAX_PAGES` se aplica sempre que é definida e rejeita com `TOO_MANY_PAGES`.
-2. **Opções de OCR aceitas e ignoradas.** `ocr.languages`, `ocr.strategy` e, no caminho observado, `ocr.dpi`. O Tesseract usa `por+eng` fixo. Veja [Opções por conversão](#opções-por-conversão).
+2. **Opções de OCR aceitas e ignoradas.** `ocr.languages`, `ocr.strategy` e, no caminho observado, `ocr.dpi`. Veja [Opções por conversão](#opções-por-conversão).
 3. **Retenção não é aplicada.** Os três prazos aparecem em `/settings`, e os de XLSX e auditoria são gravados como metadado, mas nada apaga arquivos. Trate-os como informação.
 4. **Limites de envio anunciados.** `MAX_FILES_PER_BATCH` e `UPLOAD_PART_MAX_BYTES` aparecem em `/settings`, mas nada os impõe. `UPLOAD_CONCURRENCY` nem chega a ser anunciada: a web usa 3 fixo.
 5. **Dois nomes para o mesmo conceito de validade do token.** `JWT_EXPIRES_IN=7d` no NestJS e `JWT_EXPIRES_IN_SECONDS=604800` no motor. Ajuste os dois se mudar um deles.
@@ -602,7 +592,7 @@ Itens que o código contradiz ou que podem surpreender quem lê a configuração
 7. **MCP aponta para o motor por padrão.** `PDF2X_API_BASE_URL` padrão é `http://localhost:8000`. Em modo full, defina `http://localhost:3000`.
 8. **Vite não lê o `.env` da raiz.** `VITE_API_BASE` e `VITE_API_PROXY_TARGET` precisam estar em `apps/web/.env`, ou no ambiente do shell.
 9. **Caminhos relativos ao diretório de execução.** O NestJS resolve `.env` e `STORAGE_LOCAL_ROOT` em relação a onde o processo roda. O motor resolve os seus caminhos em relação a `services/converter/`.
-10. **Variáveis que não são lidas do `.env`.** `LOG_JSON`, `CONVERTER_OCR_ENGINE` e `TESSERACT_CMD` precisam ser variáveis de processo.
+10. **Variáveis que não são lidas do `.env`.** `LOG_JSON` precisa ser variável de processo. `CONVERTER_OCR_ENGINE` e `TESSERACT_CMD` não fazem parte do caminho híbrido MiniCPM.
 11. **CORS vazio libera tudo.** `ALLOWED_ORIGINS=` vazio faz o motor aceitar qualquer origem.
 12. **Compose não lê o `.env` da raiz sozinho.** Use `--env-file ../.env`, como em [Docker Compose](#docker-compose).
 13. **Segredos de desenvolvimento.** Os quatro segredos têm padrões públicos no código. Troque-os antes de expor qualquer serviço.

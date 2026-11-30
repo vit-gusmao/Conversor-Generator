@@ -12,13 +12,18 @@ FROM node:22-alpine AS build
 
 WORKDIR /repo
 
-# Linked contracts package (its entrypoint is src/index.ts).
-COPY packages/contracts/package.json ./packages/contracts/package.json
+# Linked contracts package. Build its ESM/CJS entrypoints before npm ci copies
+# the local file dependency into the frontend installation.
+COPY packages/contracts/package.json packages/contracts/package-lock.json ./packages/contracts/
+COPY packages/contracts/tsconfig.json packages/contracts/tsconfig.cjs.json ./packages/contracts/
+COPY packages/contracts/scripts ./packages/contracts/scripts
 COPY packages/contracts/src ./packages/contracts/src
+WORKDIR /repo/packages/contracts
+RUN npm ci --no-audit --fund=false && npm run build
 
 COPY apps/web/package.json apps/web/package-lock.json* ./apps/web/
 WORKDIR /repo/apps/web
-RUN npm install --no-audit --fund=false
+RUN npm ci --no-audit --fund=false
 
 COPY apps/web/index.html apps/web/tsconfig.json apps/web/vite.config.ts apps/web/vitest.config.ts ./apps/web/
 COPY apps/web/src ./apps/web/src

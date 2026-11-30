@@ -1,6 +1,6 @@
 # Fluxo completo da versão local
 
-Este documento descreve, do início ao fim, como o Conversor Generator funciona na versão 100% local: desde abrir a aplicação até baixar o XLSX, o TXT ou o CSV de um documento. Cada afirmação foi conferida no código-fonte. Quando o código diverge de uma descrição anterior, o texto segue o código e a divergência aparece em [Limitações e divergências conhecidas](#limitações-e-divergências-conhecidas).
+Este documento descreve, do início ao fim, como o Conversor Generator funciona na versão Web local: desde abrir a aplicação até baixar XLSX, TXT, CSV, exportação de campos ou pacotes ZIP/consolidados. Cada afirmação foi conferida no código-fonte. Quando o código diverge de uma descrição anterior, o texto segue o código e a divergência aparece em [Limitações e divergências conhecidas](#limitações-e-divergências-conhecidas).
 
 Para a referência formal de rotas e payloads, consulte [API.md](API.md). Para o modelo de dados, [DATABASE.md](DATABASE.md). Para a regra de conversão e os motores, [CONVERSION.md](CONVERSION.md). Para auditoria, [AUDIT.md](AUDIT.md).
 
@@ -18,7 +18,7 @@ Para a referência formal de rotas e payloads, consulte [API.md](API.md). Para o
 - [Máquinas de estado](#máquinas-de-estado)
 - [Resultados, prévia e exportações](#resultados-prévia-e-exportações)
 - [Repetir, cancelar e excluir](#repetir-cancelar-e-excluir)
-- [Assistente e base de conhecimento (opcional)](#assistente-e-base-de-conhecimento-opcional)
+- [Assistente e documentos selecionados (opcional)](#assistente-e-documentos-selecionados-opcional)
 - [Rede: o que entra e o que sai](#rede-o-que-entra-e-o-que-sai)
 - [Limitações e divergências conhecidas](#limitações-e-divergências-conhecidas)
 - [Leia também](#leia-também)
@@ -28,7 +28,7 @@ Para a referência formal de rotas e payloads, consulte [API.md](API.md). Para o
 Tudo roda na sua máquina:
 
 - O motor de conversão (Python/FastAPI), a API pública (NestJS, no modo completo) e a interface (React) são processos locais.
-- Os documentos, as execuções, os checkpoints e as exportações ficam no seu disco. Onde exatamente, e como fazer backup, está em [STORAGE.md](STORAGE.md) (em preparação).
+- Os documentos, as execuções, os checkpoints e as exportações ficam no seu disco. Onde exatamente, e como fazer backup, está em [STORAGE.md](STORAGE.md).
 - Não há conta, cadastro, login ou senha. A "identidade" é um identificador gerado pelo navegador (o *device id*). Cada navegador enxerga apenas o próprio espaço de trabalho.
 - Não há nuvem, túnel ou telemetria. Os serviços escutam em `127.0.0.1` por padrão. Mais detalhes em [Rede: o que entra e o que sai](#rede-o-que-entra-e-o-que-sai).
 
@@ -41,8 +41,8 @@ flowchart LR
     C --> S[("Armazenamento local (padrão) ou S3")]
     C --> Q["Fila inline (tabela engine_jobs)"]
     Q --> W["Worker: pipeline de conversão"]
-    W --> OL["Ollama :11434 (MiniCPM-OCR (híbrido por região), assistente)"]
-    W --> OC["RapidOCR ou Tesseract (locais)"]
+    W --> OL["Ollama :11434 (MiniCPM-OCR obrigatório para PDF; assistente opcional)"]
+    W --> LM["PP-DocLayoutV3 local (ONNX ou Transformers)"]
 ```
 
 ## Componentes e portas
@@ -51,13 +51,15 @@ flowchart LR
 |---|---|---|---|---|
 | Motor FastAPI | [services/converter/api/main.py](../services/converter/api/main.py) (`api.main:app`) | 8000 | `127.0.0.1` | API pública `/api/v1`, API interna `/internal/v1`, documentação em `/docs`, `/health`. Serve `apps/web/dist` quando o build existe. |
 | API NestJS | [apps/api](../apps/api) | 3000 | `API_HOST=127.0.0.1` | Contrato público `/api/v1` no modo completo: donos (owner), idempotência, outbox para o motor. |
-| Interface Vite (dev) | [apps/web](../apps/web) | 5173 | padrão do Vite (localhost) | Desenvolvimento. O proxy de `/api` aponta para `VITE_API_PROXY_TARGET`, cujo padrão é `http://localhost:3000`. |
+| Interface Vite (dev) | [apps/web](../apps/web) | 5173 | padrão do Vite (localhost) | `npm run dev` usa modo `standalone`; o proxy de `/api` aponta para `http://localhost:8000`. `npm run dev:full` usa `http://localhost:3000`. Ambos aceitam `VITE_API_PROXY_TARGET`. |
 | Interface compilada | `apps/web/dist` | não tem porta própria | depende do modo | Na standalone é servida pelo motor. No Compose, pelo nginx. |
 | Fila inline | [services/converter/jobqueue/inline.py](../services/converter/jobqueue/inline.py) | não tem porta | não tem | `ThreadPoolExecutor` com `CONVERTER_WORKERS` (padrão 2) dentro do processo do motor. |
 | Worker Celery | [services/converter/worker/celery_app.py](../services/converter/worker/celery_app.py) | não tem porta | não tem | Só no Compose. Fila `pdf-native`. |
 | Adaptador MCP | [apps/mcp](../apps/mcp) | stdio (padrão) ou 7801 | `PDF2X_MCP_HOST=127.0.0.1` | Opcional. Expõe a API a clientes MCP. Rota HTTP `/mcp`. |
-| Ollama | externo, instalado por você | 11434 | `127.0.0.1` | Opcional. MiniCPM-OCR (híbrido por região) para páginas digitalizadas e o assistente. |
-| Tesseract / RapidOCR | binário ou pacote local | não tem | não tem | Motores de OCR de fallback. |
+| Serviço de automações | [services/converter/automation](../services/converter/automation) | sem porta adicional | processo local | Em standalone, o executor de agenda é habilitado pelo launcher; em Compose há um serviço separado. |
+| Ollama | serviço externo ao processo, instalado por você | 11434 | `127.0.0.1` | Necessário para conversão de PDF: MiniCPM-OCR é executado por página e por região. O assistente também pode usar Ollama. |
+| PP-DocLayoutV3 | modelo local instalado pelo CLI | não tem | não tem | Necessário para conversão de PDF; ONNX Runtime é preferido quando compatível e Transformers é a alternativa configurada. O modelo não vem no bundle Web. |
+| RapidOCR / Tesseract | adapters locais legados | não tem | não tem | Existem no registry interno, mas não são fallback do pipeline híbrido público de PDF. |
 | PostgreSQL, Redis, MinIO | só no Compose | não publicadas | rede interna `backend` | Banco, broker e armazenamento S3. Não são acessíveis do host. |
 | nginx | [apps/web/nginx.conf.template](../apps/web/nginx.conf.template) | 80 no contêiner, publicada em `127.0.0.1:${WEB_PORT:-8080}` | `127.0.0.1` | Serve a SPA e faz proxy de `/api/` para `api:3000`. |
 
@@ -86,8 +88,8 @@ O arquivo [starter-local-server.cmd](../starter-local-server.cmd) na raiz faz, e
 1. Valida `CONVERTER_PORT` (padrão `8000`) e sonda `http://127.0.0.1:<porta>/health`. Se já responder, abre o navegador e encerra, sem subir outro processo.
 2. Se a porta estiver ocupada por outro processo, aborta com erro.
 3. Verifica o OCR: se o Ollama está instalado, respondendo e com o modelo `openbmb/minicpm-ocr1.0:f16`. É apenas um aviso e nunca bloqueia a inicialização.
-4. Garante o ambiente `services\converter\.venv` (ou `CG_VENV_DIR`). Se não existir, ou se não funcionar ou usar Python abaixo de 3.11, procura um Python 3.11+ (`py -3.12`, `py -3.13`, ..., `python`) e recria o venv. Se não houver Python, tenta `winget install Python.Python.3.12` no usuário.
-5. Instala `pip install -e "services\converter[ocr,migrate]"`. Guarda um carimbo com o SHA256 de `pyproject.toml`: só reinstala quando ele muda ou quando os imports básicos falham. O log fica em `.venv\install.log`.
+4. Usa `services\converter\.venv` por padrão, ou `CG_VENV_DIR` quando definido. Cria o ambiente somente quando a pasta não existe. Se o venv compartilhado estiver inválido ou suas dependências não corresponderem ao carimbo de `pyproject.toml`, preserva essa pasta e seleciona um venv isolado em `services\converter\.venv-launcher-<hash-do-pyproject>`. Se um venv explícito ou isolado existente estiver inválido/desatualizado, falha sem removê-lo; escolha `CG_VENV_DIR` apontando para uma pasta nova e vazia. Se não houver Python 3.11+, tenta `winget install Python.Python.3.12` no usuário.
+5. Instala `pip install -e "services\converter[ocr,migrate]"` somente em um ambiente novo. Guarda um carimbo com o SHA256 de `pyproject.toml`; o log fica em `install.log` dentro do venv escolhido.
 6. Se `apps\web\dist\index.html` não existir (ou com `--rebuild-web`), compila `packages\contracts` e `apps\web` com `npm ci` e `npm run build`. Exige Node.js 20.19+ ou 22+ (tenta `winget install OpenJS.NodeJS.LTS`). Se o build falhar, a API continua disponível, sem interface.
 7. Inicia, em uma janela minimizada, `python -m uvicorn api.main:app --host 127.0.0.1 --port <porta> --log-level info` com diretório de trabalho em `services\converter`.
 8. Sonda `/health` por até 90 segundos, uma vez por segundo, e então abre `http://127.0.0.1:<porta>`.
@@ -109,7 +111,9 @@ python -m venv .venv
 .venv\Scripts\pip install -e ".[test]"
 
 cd ..\..\apps\web
-npm install
+npm --prefix ..\..\packages\contracts ci
+npm --prefix ..\..\packages\contracts run build
+npm ci
 npm run build
 ```
 
@@ -125,11 +129,12 @@ Equivalente em bash:
 ```bash
 cd services/converter
 python -m venv .venv && .venv/bin/pip install -e ".[test]"
-(cd ../../apps/web && npm install && npm run build)
+(cd ../../packages/contracts && npm ci && npm run build)
+(cd ../../apps/web && npm ci && npm run build)
 .venv/bin/python -m uvicorn api.main:app --host 127.0.0.1 --port 8000
 ```
 
-O motor lê o arquivo `.env` da raiz do repositório ou de `services\converter\.env`. Copie [.env.example](../.env.example) para um deles antes de personalizar. Variáveis em [CONFIGURATION.md](CONFIGURATION.md) (em preparação).
+O motor lê o arquivo `.env` da raiz do repositório ou de `services\converter\.env`. Copie [.env.example](../.env.example) para um deles antes de personalizar. Variáveis em [CONFIGURATION.md](CONFIGURATION.md).
 
 #### URLs no navegador
 
@@ -183,7 +188,7 @@ cd services\converter
 .venv\Scripts\python.exe -m uvicorn api.main:app --host 127.0.0.1 --port 8000
 
 # terminal 3: interface (porta 5173, proxy /api para 3000)
-npm run dev:web
+npm run dev:web:full
 ```
 
 Abra `http://localhost:5173`.
@@ -218,7 +223,7 @@ $env:JWT_SECRET = "troque-por-outro-valor-longo"
 docker compose up --build
 ```
 
-Abra `http://127.0.0.1:8080` (ou o valor de `WEB_PORT`). Os dados ficam em volumes nomeados do Docker (`pgdata`, `redisdata`, `miniodata`), não em pastas do repositório. A forma de copiar e restaurar esses volumes está em [OPERATIONS.md](OPERATIONS.md) (em preparação) e a visão de containers locais em [DEPLOY.md](DEPLOY.md).
+Abra `http://127.0.0.1:8080` (ou o valor de `WEB_PORT`). Os dados ficam em volumes nomeados do Docker (`pgdata`, `redisdata`, `miniodata`), não em pastas do repositório. A forma de copiar e restaurar esses volumes está em [OPERATIONS.md](OPERATIONS.md) e a visão de containers locais em [DEPLOY.md](DEPLOY.md).
 
 No Compose o caminho de execução é outro: a API chama `POST /internal/v1/jobs/{runId}/enqueue` no motor, que envia a tarefa ao Celery. Não há tabela `engine_jobs`, não há retomada por checkpoint e o cancelamento é feito por `revoke`. Veja [Fila e execução no worker](#fila-e-execução-no-worker).
 
@@ -473,27 +478,38 @@ Não há teto de páginas. Com `LARGE_DOCUMENT_PIPELINE_ENABLED=true` (padrão),
 - Cada chamada de OCR tem prazo próprio: `OCR_VLM_REQUEST_TIMEOUT`, padrão 300 s. Esse prazo vale para uma unidade (uma chamada), não para o documento inteiro.
 - A renderização das páginas para OCR usa `CONVERTER_RENDER_DPI`, padrão 300.
 
-### Motores de OCR
+### OCR híbrido obrigatório
 
-A ordem de preferência está em [services/converter/engine/ocr/engines.py](../services/converter/engine/ocr/engines.py). O primeiro motor disponível é usado, e o motor usado é registrado na auditoria, com versão e parâmetros.
+O pipeline público de conversão PDF não escolhe um fallback entre engines. Ele
+usa MiniCPM-OCR via Ollama junto com layout PP-DocLayoutV3 em todas as páginas,
+inclusive páginas com texto nativo. O preflight falha explicitamente se OCR,
+layout ou renderização necessária estiver indisponível; Tesseract e RapidOCR
+existem como adapters legados e não substituem esse contrato.
 
-| Ordem | Motor | Como é detectado | Observação |
-|---|---|---|---|
-| 1 | MiniCPM-OCR (híbrido por região) via Ollama | Ollama respondendo em `OCR_VLM_HOST:OCR_VLM_PORT` (padrão `127.0.0.1:11434`) e o modelo `OCR_VLM_MODEL` (padrão `openbmb/minicpm-ocr1.0:f16`) listado em `/api/tags`. A checagem é cacheada por `OCR_VLM_PROBE_CACHE_SECONDS` (60 s). | Único caminho com GPU. A GPU é usada pelo próprio Ollama, não pelo motor. Confiança fixa em `OCR_VLM_CONFIDENCE` (0,90), porque o modelo não fornece confiança por palavra. |
-| 2 | RapidOCR | Pacote `rapidocr_onnxruntime` instalado (extra `ocr`). | Local, sem GPU. |
-| 3 | Tesseract | Pacote `pytesseract` e o binário `tesseract` no `PATH`. No Windows, também procura em `C:\Program Files\Tesseract-OCR\` e `C:\Program Files (x86)\Tesseract-OCR\`. | Defina `TESSERACT_CMD` se o binário estiver em outro lugar. |
-| - | `NullEngine` | Quando nenhum motor acima está disponível. | Registra `OCR_UNAVAILABLE`, deixa a região sem classificação e nunca inventa texto. |
+Ollama deve responder em `OCR_VLM_HOST:OCR_VLM_PORT` (padrão
+`127.0.0.1:11434`) e listar o modelo `OCR_VLM_MODEL` (padrão
+`openbmb/minicpm-ocr1.0:f16`) em `/api/tags`. A checagem é cacheada por
+`OCR_VLM_PROBE_CACHE_SECONDS`. O offload para GPU é decidido pelo Ollama, não
+pelo processo Python; confirme o dispositivo em uso com `ollama ps`.
 
-Para forçar um motor, defina `CONVERTER_OCR_ENGINE` com `minicpm-ocr`, `rapidocr` ou `tesseract`. O motor escolhido é só uma preferência: se ele não estiver disponível, a ordem normal continua valendo.
+`LAYOUT_MODEL_DIR` deve apontar a um diretório PP-DocLayoutV3 validado pelo
+manifesto e instalado com `pdf2x models install-layout --from-dir <pasta>`.
+`LAYOUT_BACKEND=auto` tenta ONNX Runtime e depois Transformers conforme as
+dependências instaladas. Em versões Python sem wheel compatível de ONNX Runtime,
+instale o extra `layout-dev`; o fallback Transformers pode executar em CPU.
+`CONVERTER_OCR_ENGINE` e adapters Tesseract/RapidOCR pertencem ao registry
+legado e não alteram a seleção do pipeline híbrido.
 
-Para instalar o MiniCPM-OCR (híbrido por região), rode uma vez, com internet:
+Para preparar a dependência do MiniCPM-OCR, rode uma vez, com internet:
 
 ```powershell
 ollama pull openbmb/minicpm-ocr1.0:f16
 ollama list
 ```
 
-O launcher verifica isso e apenas avisa se faltar algo. Veja também [CONVERSION.md](CONVERSION.md) para a regra de conversão e a escolha de estratégia por página.
+O launcher informa o estado do Ollama/modelo. A conversão continua fazendo o
+preflight e falha com código explícito se faltar OCR ou layout. Veja também
+[CONVERSION.md](CONVERSION.md) para a regra de conversão e a estratégia por página.
 
 ## Acompanhamento em tempo real
 
@@ -725,9 +741,10 @@ Todas as rotas abaixo ficam em `/api/v1/conversions/{id}` e exigem que a convers
 | `GET /tables` | Tabelas reconstruídas, com cabeçalhos, linhas, estratégia e mesclagens. | Com execução iniciada. | n/a |
 | `GET /cells/{cellId}` | Proveniência de uma célula, endereçada como `Aba!C2` ou `C2`. | Com execução iniciada. | n/a |
 | `GET /download` | Planilha XLSX. | Somente com execução finalizada e sem quarentena. | n/a |
+| `GET /fields` | Prévia paginada de campos em layout `wide` ou `long`. | Com execução finalizada. | `offset` e `limit` |
 | `GET /text` | Texto do plano textual, por página ou em trechos. | Somente com execução finalizada e sem quarentena. | `page`, `offset`, `limit` de 1 a 200.000 (padrão 50.000) |
 | `GET /exports` | Lista as exportações da execução. | Somente com execução finalizada. | n/a |
-| `POST /exports` | Cria exportação TXT ou CSV a partir do plano ou das tabelas já salvos. | Somente com execução finalizada. | `format` aceita apenas `txt` e `csv` |
+| `POST /exports` | Cria TXT/CSV, XLSX completo ou XLSX/CSV de campos a partir dos dados já salvos. | Somente com execução finalizada. | `format`: `txt`, `csv`, `xlsx`, `fields_xlsx`, `fields_csv` |
 | `GET /exports/{exportId}/download` | Baixa a exportação. | Somente se aprovada. | O hash SHA-256 é verificado antes de entregar. |
 | `GET /audit` | Resumo da auditoria. | Com execução iniciada. | n/a |
 | `GET /audit/events` | Eventos filtrados por `stage`, `event_type`, `severity`, `page`, `since_sequence`. | Com execução iniciada. | `limit` de 1 a 500 (padrão 200) |
@@ -740,8 +757,19 @@ Detalhes que o usuário percebe:
 
 - **XLSX.** O nome do arquivo baixado é o nome original sem a extensão, com `.xlsx`. A resposta usa `Content-Disposition: attachment`, e o download é feito em blocos de 1 MiB a partir do armazenamento.
 - **Bloqueios.** Conversões `failed` ou `cancelled` devolvem `409 NOT_READY` no download. Publicação em quarentena devolve `409 ARTIFACT_QUARANTINED`.
-- **Exportações TXT e CSV.** Não executam OCR nem o pipeline de novo. Usam o plano textual (`text_plan.json.gz`) ou as tabelas já gravadas. Opções aceitas: `encoding` (padrão `utf-8`), `newline` (padrão `lf`), `page_separator` (padrão `form_feed`), `csv_profile` (padrão `interoperable`), `csv_delimiter`, `formula_policy` (padrão `safe`), `table_ids` e `value_mode` (padrão `original`).
+- **Exportações adicionais.** TXT/CSV, XLSX completo e planilhas CSV/XLSX de campos podem ser gerados sem executar OCR nem o pipeline novamente. Usam o plano textual, as tabelas ou os campos persistidos. As opções dependem do formato: `encoding`, `newline`, `page_separator`, `csv_profile`, `csv_delimiter`, `formula_policy`, `table_ids` e `value_mode` para texto/tabelas; layout de campos `wide` ou `long` para prévia/exportação de campos.
 - **Armazenamento das exportações.** Cada exportação vai para `runs/<run_id>/exports/<export_id>.<ext>`. Se o hash gravado não bater com o arquivo, o download devolve `409 ARTIFACT_HASH_MISMATCH`.
+
+### Baixar vários resultados
+
+`POST /api/v1/bundles` cria um pacote assíncrono a partir de um lote ou de uma
+seleção de conversões do mesmo dono. `kind:"zip"` pode reunir XLSX completo,
+TXT, CSV de tabelas, XLSX/CSV de campos ou PDFs originais; `kind:"consolidated"`
+gera um XLSX/CSV único com os campos dos documentos selecionados. O navegador
+consulta `GET /bundles/:id` até o estado `ready` e oferece um botão manual para
+baixar o resultado em `/bundles/:id/download`. O estado do aviso de progresso é
+restaurado após recarregar a página. Pacotes prontos expiram em 24 horas; veja
+[API.md](API.md#pacotes-e-resultados-em-lote) para limites e erros.
 
 ### Telas da interface
 
@@ -751,10 +779,13 @@ Detalhes que o usuário percebe:
 | `/conversions/:id` | Acompanhamento de uma conversão. |
 | `/conversions/:id/result` | Resultado, prévia e exportações. |
 | `/conversions/:id/audit` | Auditoria. |
-| `/batches/:id` | Acompanhamento de um lote. |
-| `/history` | Histórico de conversões. |
+| `/batches/:id` | Acompanhamento do lote e menu para baixar ZIP ou resultado consolidado. |
+| `/history` | Histórico e seleção de conversões para criar ZIPs dos formatos escolhidos. |
 | `/assistant` | Assistente (opcional). |
 | `/settings` | Configurações e estado do motor. |
+| `/settings/local-models` | Estado e configuração dos modelos locais suportados. |
+| `/sources`, `/sources/:id` | Raízes autorizadas, fontes e importações de arquivos locais. |
+| `/schedules`, `/automations` e detalhes | Regras, execução manual e histórico de automações, conforme as capabilities do backend. |
 
 Definidas em [apps/web/src/App.tsx](../apps/web/src/App.tsx).
 
@@ -787,41 +818,28 @@ Definidas em [apps/web/src/App.tsx](../apps/web/src/App.tsx).
 - Da execução ativa, o sistema apaga do armazenamento apenas `runs/<run_id>/output.xlsx` e `runs/<run_id>/audit.json.gz`. Erros nessa remoção são ignorados.
 - Permanecem no disco e no banco: o documento original em `documents/<owner>/...` (que pode ser compartilhado por outras conversões de mesmo conteúdo), o plano textual, as exportações, os checkpoints por página e as linhas de eventos, execuções e auditoria.
 
-Não existe limpeza automática que remova esses restos. Os prazos `RETENTION_PDF_DAYS`, `RETENTION_XLSX_DAYS` e `RETENTION_AUDIT_DAYS` são informados em `GET /api/v1/settings`, mas nenhum job os aplica. A limpeza é manual, e o procedimento está em [OPERATIONS.md](OPERATIONS.md) (em preparação).
+Não existe limpeza automática que remova esses restos. Os prazos `RETENTION_PDF_DAYS`, `RETENTION_XLSX_DAYS` e `RETENTION_AUDIT_DAYS` são informados em `GET /api/v1/settings`, mas nenhum job os aplica. A limpeza é manual, e o procedimento está em [OPERATIONS.md](OPERATIONS.md).
 
-## Assistente e base de conhecimento (opcional)
+## Assistente e documentos selecionados (opcional)
 
-O assistente é desligado por padrão (`ASSISTANT_ENABLED=false`). Nada do fluxo de conversão depende dele.
+O assistente usa Ollama com `qwen3.5:9b-q4_K_M`. Conversões não dependem do
+assistente. Confira `GET /api/v1/assistant/status` para saber se o recurso está
+habilitado e se o modelo está disponível. O padrão de contexto é 4096 tokens,
+com até 2048 tokens de saída; documentos longos são lidos em janelas. As chamadas
+do OCR e do assistente passam pelo coordenador local para carregar um modelo por
+vez.
 
-### Ativação
+Uma conversa pode usar conversões concluídas selecionadas diretamente ou por
+uma coleção nomeada. `GET` e `PUT /api/v1/chat/conversations/{id}/documents`
+leem e atualizam essa seleção. O texto por página vem do plano da conversão e
+as citações preservam o número da página; não há indexação ou busca em chunks.
 
-1. Instale o Ollama e baixe o modelo, uma vez, com internet:
-
-   ```powershell
-   ollama pull qwen3.5:4b
-   ```
-
-2. Defina `ASSISTANT_ENABLED=true` no `.env` e reinicie o motor.
-3. Confira em `GET /api/v1/models/status` se o Ollama responde e se o modelo está presente. A interface não baixa modelo ao abrir a página.
-
-Parâmetros padrão: host `127.0.0.1`, porta `11434`, contexto de 8192 tokens, até 1024 tokens de saída, tempo limite de 120 s, uma requisição de chat por vez (`ASSISTANT_MAX_CONCURRENT=1`), raciocínio desligado (`ASSISTANT_THINKING=false`) e exigência de fontes (`ASSISTANT_REQUIRE_SOURCES=true`).
-
-### Base de conhecimento
-
-Uma coleção reúne fontes de dois tipos:
-
-- **Conversões.** O plano textual de uma conversão concluída é dividido em trechos (`chunk_text_plan`).
-- **Arquivos de estudo.** Arquivos dentro da pasta `study/` na raiz do repositório, com extensões `.md`, `.txt`, `.json` ou `.csv`, de até 4 MiB. O caminho precisa estar dentro de `study/`. Caminhos fora dela são recusados.
-
-A indexação roda como um job (`POST /api/v1/knowledge/index-jobs`), e o estado do job é consultado em `GET /api/v1/knowledge/index-jobs/{jobId}`.
-
-### Recuperação
-
-A busca é lexical. Os trechos são tokenizados, pontuados por frequência e raridade (IDF) e com um bônus para correspondências no título. Os embeddings não são usados: a configuração `EMBEDDING_MODEL` existe, mas nenhum caminho de recuperação a chama. `POST /api/v1/knowledge/search` devolve os trechos mais relevantes com a pontuação.
-
-### Conversa
-
-`POST /api/v1/chat/conversations/{id}/messages` recupera trechos, monta o contexto e transmite a resposta por SSE, com eventos tipados `status`, `delta`, `citation`, `done` e `error`. As citações são associadas à resposta. Se não houver nenhuma fonte relevante e `ASSISTANT_REQUIRE_SOURCES=true`, o assistente não responde a partir do modelo sozinho.
+Arquivos anexados a uma conversa usam `/api/v1/chat/conversations/{id}/attachments`.
+PDFs, imagens e planilhas passam pelo pipeline de conversão; TXT, MD, CSV e JSON
+entram como texto. O limite é de 10 arquivos por mensagem e 30 anexos ativos
+por conversa. A resposta de `/api/v1/chat/conversations/{id}/messages` usa SSE
+com eventos `status`, `delta`, `citation`, `done` e `error`. As imagens originais
+podem ser enviadas na mesma mensagem quando `ASSISTANT_SEND_IMAGES=true`.
 
 ## Rede: o que entra e o que sai
 
@@ -845,7 +863,7 @@ Os padrões ficam em loopback, então só processos desta máquina conseguem se 
 | Ollama (MiniCPM-OCR (híbrido por região) e assistente) | Conversão de página digitalizada, e conversas do assistente. | Padrão é local. Se `OCR_VLM_HOST` ou `ASSISTANT_HOST` apontar para outra máquina, as imagens das páginas e os textos das conversas saem da sua máquina. |
 | Callback do NestJS | Quando `CONVERTER_CALLBACK_URL` está definido (Compose e, se você configurar, modo completo). | Destino local por padrão. |
 | S3 ou MinIO | Quando `STORAGE_BACKEND=s3`. | Desligado no modo local. No Compose, o MinIO é local. |
-| Internet, na instalação | `pip install`, `npm install`, `ollama pull`, `docker compose build`. | Acontece uma vez, na preparação. |
+| Internet, na instalação | `pip install`, `npm ci`, `ollama pull`, `docker compose build`. | Acontece uma vez, na preparação. |
 | Internet, na primeira execução | Modelos do `docling`, se o extra estiver instalado e o módulo for usado. | O comportamento vem da própria biblioteca. Não verifiquei no código o caminho exato do download. |
 
 Não encontrei código de telemetria, analytics ou envio de relatórios de erro em `services/` e `apps/`. O site da interface não carrega fontes ou scripts externos.
@@ -882,6 +900,6 @@ Esta seção registra o que foi encontrado ao conferir o código e que não bate
 - [DATABASE.md](DATABASE.md): tabelas e relações.
 - [DEPLOY.md](DEPLOY.md): containers locais e Compose.
 - [TESTING.md](TESTING.md): como rodar os testes.
-- [STORAGE.md](STORAGE.md) (em preparação): onde ficam os dados.
-- [OPERATIONS.md](OPERATIONS.md) (em preparação): backup, limpeza, logs e diagnóstico.
-- [CONFIGURATION.md](CONFIGURATION.md) (em preparação): referência de variáveis.
+- [STORAGE.md](STORAGE.md): onde ficam os dados.
+- [OPERATIONS.md](OPERATIONS.md): backup, limpeza, logs e diagnóstico.
+- [CONFIGURATION.md](CONFIGURATION.md): referência de variáveis.

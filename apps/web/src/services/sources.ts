@@ -6,6 +6,7 @@ import type {
   SourceRootInfo,
   SourceRecord,
   SourceValidation,
+  FolderTreeEntry,
 } from '@pdf2x/contracts';
 import { apiFetch, buildUrl } from '@/lib/api';
 
@@ -40,6 +41,16 @@ export interface StartImportInput {
 
 export async function listSourceRoots(): Promise<SourceRootInfo[]> {
   const payload = await apiFetch<{ items: SourceRootInfo[] }>('/source-roots');
+  return payload.items ?? [];
+}
+
+export async function listFolderTree(rootId: string, path = ''): Promise<FolderTreeEntry[]> {
+  const payload = await apiFetch<{ items: FolderTreeEntry[] }>(`/source-roots/${encodeURIComponent(rootId)}/tree`, { query: { path } });
+  return payload.items ?? [];
+}
+
+export async function listSourceImports(sourceId: string, limit = 20): Promise<ImportRecord[]> {
+  const payload = await apiFetch<{ items: ImportRecord[] }>(`/sources/${encodeURIComponent(sourceId)}/imports`, { query: { limit } });
   return payload.items ?? [];
 }
 

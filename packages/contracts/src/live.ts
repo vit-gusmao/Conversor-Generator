@@ -49,7 +49,7 @@ export const conversionDetailSchema = z.object({
   updated_at: z.string(),
   error: errorInfoSchema.optional(),
   stats: z.unknown().nullable().optional(),
-  links: z.record(z.string()).optional(),
+  links: z.record(z.string(), z.string()).optional(),
 });
 
 export const resultOverviewSchema = z.object({
@@ -160,14 +160,14 @@ export const capabilitiesSchema = z.object({
     selected: z.string().nullable(),
     engines: z.array(z.unknown()),
   }),
-  limits: z.record(z.union([z.number(), z.null()])),
-  upload: z.record(z.unknown()),
+  limits: z.record(z.string(), z.union([z.number(), z.null()])),
+  upload: z.record(z.string(), z.unknown()),
   assistant: z.object({
     enabled: z.boolean(),
     model: z.string(),
     local: z.boolean(),
   }),
-  features: z.record(z.unknown()),
+  features: z.record(z.string(), z.unknown()),
 });
 
 export const settingsSchema = z.object({

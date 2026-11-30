@@ -10,13 +10,33 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Body, Depends, Header
+from fastapi import APIRouter, Body, Depends, Header, Query
 
 from api.deps import ApiError, current_user, get_db, internal_guard
 from sources.service import SourceService
 
 router = APIRouter(prefix="/api/v1", tags=["sources"])
 internal_router = APIRouter(prefix="/internal/v1", tags=["internal"])
+
+
+@router.get("/source-roots/{root_id}/tree")
+def source_root_tree(
+    root_id: str,
+    path: str = Query(default="", max_length=1024),
+    user: dict[str, Any] = Depends(current_user),
+    session=Depends(get_db),
+) -> dict[str, Any]:
+    return {"items": SourceService().source_tree(session, root_id=root_id, owner_id=user["id"], path=path)}
+
+
+@router.get("/sources/{source_id}/imports")
+def source_import_history(
+    source_id: str,
+    limit: int = Query(default=20, ge=1, le=100),
+    user: dict[str, Any] = Depends(current_user),
+    session=Depends(get_db),
+) -> dict[str, Any]:
+    return {"items": SourceService().list_imports(session, source_id=source_id, owner_id=user["id"], limit=limit)}
 
 
 @router.get("/source-roots")
@@ -124,6 +144,9 @@ def validate_source(
         ],
         "estimated_files": validation.estimated_files,
         "estimated_bytes": validation.estimated_bytes,
+        "total_files": validation.estimated_files,
+        "truncated": validation.truncated,
+        "by_extension": validation.by_extension,
         "warnings": validation.warnings,
     }
 
@@ -209,6 +232,8 @@ def grant_root(
         runtime_id=str(payload.get("runtime_id") or "local"),
         label=payload.get("label"),
         grant_channel=str(payload.get("grant_channel") or "internal"),
+        access=str(payload.get("access") or "read"),
+        scope=str(payload.get("scope") or "directory"),
     )
     # Commit before the 201: the grant must be durable when the client sees it.
     session.commit()
@@ -366,6 +391,9 @@ def internal_validate_source(
         ],
         "estimated_files": validation.estimated_files,
         "estimated_bytes": validation.estimated_bytes,
+        "total_files": validation.estimated_files,
+        "truncated": validation.truncated,
+        "by_extension": validation.by_extension,
         "warnings": validation.warnings,
     }
 

@@ -122,24 +122,30 @@ faça commit de valores reais.
 
 **OCR e assistente**
 
-- **Tesseract** já vem instalado na imagem do motor (`tesseract-ocr` e
-  `tesseract-ocr-por`). Não é preciso configurar nada para ele.
+- A imagem do motor instala Tesseract, mas ele e RapidOCR não são fallback do
+  pipeline híbrido público de PDF. A conversão exige MiniCPM-OCR acessível via
+  Ollama e PP-DocLayoutV3 instalado; consulte [CONVERSION.md](CONVERSION.md).
 - **MiniCPM-OCR** depende do Ollama. Dentro de um container, `OCR_VLM_HOST=127.0.0.1`
   aponta para o próprio container, e não para a máquina host. O compose não repassa
   as variáveis `OCR_VLM_*` ao motor, então, com a configuração padrão, o OCR fica
   indisponível dentro do compose. Para usá-lo, defina `OCR_VLM_HOST` e `OCR_VLM_PORT`
   com um endereço alcançável (por exemplo, `host.docker.internal`) no serviço
-  `converter` e no `worker`, ou defina `OCR_VLM_ENABLED=false`. Sem Ollama, páginas
-  digitalizadas recorrem ao Tesseract ou falham de forma explícita. Os motores e a
-  ordem de escolha estão em [CONVERSION.md](CONVERSION.md#motores-locais).
+  `converter` e no `worker`. O OCR híbrido é obrigatório em todas as páginas PDF;
+  sem Ollama acessível, a conversão falha de forma explícita.
+- **Modelo de layout:** PP-DocLayoutV3 não é incluído na imagem nem montado pelo
+  compose atual. Monte o diretório instalado como volume somente leitura em ambos
+  os serviços `converter` e `worker`, e defina `LAYOUT_MODEL_DIR` para o caminho
+  dentro do container. `LAYOUT_BACKEND=auto` usa ONNX Runtime na imagem Python
+  3.12. Sem esses arquivos e o runtime, o preflight recusa conversões PDF.
 - **Ollama com GPU** depende de drivers e do runtime de GPU do Docker no seu host.
   Esse cenário não foi testado neste repositório.
-- **Assistente** (`ASSISTANT_ENABLED`) vem desativado por padrão. Ative-o apenas
-  com um Ollama acessível e o modelo `qwen3.5:4b` instalado.
-- **Privacidade do OCR:** o motor fala com o Ollama diretamente, sem o cliente
-  MaaS do SDK `glmocr`, que envia documentos à nuvem quando há `ZHIPU_API_KEY` no
-  ambiente. Mantenha `GLMOCR_HOST` em loopback ou em rede privada e não defina
-  `ZHIPU_API_KEY` nesta execução.
+- **Assistente** (`ASSISTANT_ENABLED`) vem habilitado por padrão. Ele precisa de
+  um Ollama acessível e do modelo `qwen3.5:9b-q4_K_M` instalado; desative-o se
+  esse serviço não estiver disponível.
+- **Privacidade do OCR e do assistente:** o motor envia imagens e mensagens ao
+  Ollama configurado em `OCR_VLM_HOST` e `ASSISTANT_HOST`. Use um serviço de
+  Ollama sob seu controle e mantenha esses endereços em loopback ou rede privada
+  quando os documentos não puderem sair da máquina.
 
 ### Gerar segredos
 

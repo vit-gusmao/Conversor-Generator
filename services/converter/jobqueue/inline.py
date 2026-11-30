@@ -60,8 +60,38 @@ class InlineQueue(JobQueue):
         self.repo.enqueue_once(run_id, payload_ref=json.dumps(payload, ensure_ascii=False))
         self._scheduler.wake()
 
+    def submit_bundle(self, bundle_id: str, anchor_run_id: str) -> None:
+        """Persist bundle work in engine_jobs and wake the fenced scheduler."""
+        unit_key = f"b:{bundle_id}"
+        self.repo.enqueue_once(
+            anchor_run_id,
+            unit_key=unit_key,
+            job_type="bundle",
+            payload_ref=json.dumps({"bundle_id": bundle_id}, ensure_ascii=False),
+        )
+        self._scheduler.wake()
+
+    def cancel_bundle(self, bundle_id: str) -> bool:
+        from sqlalchemy import select
+        from models.db import EngineJobRow, get_session_factory
+
+        session = get_session_factory()()
+        try:
+            job_id = session.execute(
+                select(EngineJobRow.id).where(
+                    EngineJobRow.job_type == "bundle",
+                    EngineJobRow.unit_key == f"b:{bundle_id}",
+                )
+            ).scalar_one_or_none()
+        finally:
+            session.close()
+        return bool(job_id and self.repo.cancel_job(int(job_id)))
+
     # -- execution ---------------------------------------------------------
     def _run_lease(self, *, lease, repo: JobRepository, lease_lost: threading.Event | None = None) -> None:
+        if lease.job_type == "bundle":
+            self._run_bundle_lease(lease, repo, lease_lost)
+            return
         from worker.tasks import execute_run
 
         payload: dict = {}
@@ -128,6 +158,34 @@ class InlineQueue(JobQueue):
                 # `execute_run` records its own failure state; the unit itself
                 # is finished either way, so it is not retried automatically.
                 repo.fail(lease.job_id, lease.fence, error="worker_exception")
+
+    @staticmethod
+    def _run_bundle_lease(lease, repo: JobRepository, lease_lost: threading.Event | None) -> None:
+        payload = {}
+        try:
+            payload = json.loads(lease.payload_ref or "{}")
+        except ValueError:
+            pass
+        bundle_id = str(payload.get("bundle_id") or "")
+        try:
+            from bundles.service import BundleService
+
+            result = BundleService().execute(
+                bundle_id,
+                cancel_check=lambda: (
+                    (lease_lost is not None and lease_lost.is_set())
+                    or repo.job_cancel_requested(lease.job_id, lease.fence)
+                ),
+                fence_check=lambda: repo.owns_lease(lease.job_id, lease.fence),
+                fence=lease.fence,
+            )
+            if result.get("status") == "ready":
+                repo.complete(lease.job_id, lease.fence)
+            else:
+                repo.fail(lease.job_id, lease.fence, error="bundle_not_ready")
+        except Exception as exc:  # noqa: BLE001 - the durable row remains recoverable
+            logger.exception("bundle job %s failed", bundle_id)
+            repo.fail(lease.job_id, lease.fence, error=f"bundle:{exc}")
 
     def _on_timeout(self, run_id: str) -> None:
         with self._lock:

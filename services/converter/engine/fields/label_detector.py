@@ -39,6 +39,24 @@ CONNECTORS = {
 }
 
 _ABBREVIATIONS = {"nº", "no.", "n.", "art.", "av.", "r.", "dr.", "dra.", "sr.", "sra.", "cnpj", "cpf"}
+
+#: Rótulos conhecidos de documentos brasileiros (plano 02/D6): aumentam a
+#: confiança do par e nunca viram valor.
+KNOWN_LABELS = {
+    "nome", "nome completo", "cpf", "cnpj", "rg", "data de nascimento",
+    "endereço", "endereco", "cep", "telefone", "celular", "e-mail", "email",
+    "valor", "valor total", "vencimento", "matrícula", "matricula", "setor",
+    "empresa", "cargo", "cidade", "estado", "uf", "status", "documento",
+    "data", "total", "subtotal", "desconto", "forma de pagamento",
+    "re", "ca", "posto", "função", "funcao", "equipamento", "qtde",
+    "quantidade", "validade", "assinatura",
+    "condition", "observação", "observacao", "processo", "ctps", "pis",
+    "admissão", "admissao", "demissão", "demissao", "salário", "salario",
+}
+_DATE_OR_NUMBER = re.compile(r"^(\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}|[\d.,]+\s*(mm|cm|m|km|kg|l)?|\d+\s*-\s*\d+)$")
+_DASH_SEPARATOR = re.compile(r"^(.*?\S)\s+[-–—]\s+(\S.*)$", re.DOTALL)
+_DOTTED_LEADER = re.compile(r"^(.*?\S)\s*(?:[._]{3,})\s*(?::\s*)?(\S.*)$", re.DOTALL)
+_CHECKBOX = re.compile(r"\((\s*)?([xX✓])?(\s*)?\)|\[(\s*)?([xX✓])?(\s*)?\]")
 _DIGIT = re.compile(r"\d")
 _CURRENCY = re.compile(r"(r\$|us\$|\$|€|£)", re.IGNORECASE)
 _DATE_LIKE = re.compile(r"\b\d{1,2}[/\-.]\d{1,2}[/\-.]\d{2,4}\b")
@@ -79,12 +97,14 @@ def is_label_like(text: str) -> bool:
     words = stripped.split()
     if not words or len(words) > MAX_LABEL_WORDS:
         return False
+    if stripped.casefold().rstrip(":=").strip() in KNOWN_LABELS:
+        return True
     if stripped.endswith((".", "!", "?")) and stripped.lower() not in _ABBREVIATIONS:
         # A full sentence is not a label.
         if len(words) > 3:
             return False
     letters = sum(ch.isalpha() for ch in stripped)
-    if letters < max(2, len(stripped) * 0.45):
+    if letters < max(3, len(stripped) * 0.45):
         return False
     if all(ch.isdigit() or ch in ".-/:, " for ch in stripped):
         return False
@@ -142,13 +162,31 @@ def _font_break(before: Token, after: Token) -> bool:
 
 
 def split_label_value(line: Line) -> list[Segment]:
-    """Segment a line into one or more `label: value` pairs."""
+    """Segment a line into one or more `label: value` pairs.
+
+    Colon/equals first (the historical rules); when none match, the extended
+    separators of plano 02/D6: dash, dotted leader and checkbox.
+    """
     words = [w for w in line.words if w.text.strip()]
     if len(words) < 2:
         return []
+    # Checkbox marks win: "( X ) A  ( ) B" keeps the OPTIONS as the value even
+    # when a "Label:" prefix exists (D6/checkbox).
+    checkbox_segments = _split_by_checkbox(words, line)
+    if checkbox_segments:
+        return checkbox_segments
     separators = _separator_indexes(words)
     if not separators:
-        return []
+        segments = _split_by_dash(words, line) or _split_by_dotted_leader(words, line)
+        return segments
+    # A separator word carrying a dot-run ("Nome..........:") is a dotted
+    # leader, not a plain colon (D6/dotted_leader).
+    for position in separators:
+        if _is_dotted_leader_word(words[position].text):
+            dotted = _split_by_dotted_leader(words, line)
+            if dotted:
+                return dotted
+            break
 
     median_gap = _median_gap(words)
     label_starts: list[int] = []
@@ -208,6 +246,11 @@ def split_label_value(line: Line) -> list[Segment]:
             reasons.append("font_style_transition")
         if label_words[0].bbox.x0 <= line.bbox.x0 + 2:
             reasons.append("label_at_line_start")
+        if label_text.strip().casefold().rstrip(':') in KNOWN_LABELS:
+            reasons.append("known_label")
+        confidence = min(0.98, 0.72 + 0.06 * len(reasons))
+        if "known_label" in reasons:
+            confidence = min(0.98, confidence + 0.08)
         segments.append(
             Segment(
                 label=label_text,
@@ -216,7 +259,7 @@ def split_label_value(line: Line) -> list[Segment]:
                 value_words=value_words,
                 separator="equals" if words[sep_index].text.strip() == "=" else "colon",
                 reason_codes=reasons,
-                confidence=min(0.98, 0.72 + 0.06 * len(reasons)),
+                confidence=confidence,
             )
         )
 
@@ -355,3 +398,152 @@ __all__ = [
     "split_two_columns",
     "CONNECTORS",
 ]
+
+# --------------------------------------------------------------------------- #
+# Plano 02/D6: dash, dotted leader and checkbox separators
+# --------------------------------------------------------------------------- #
+
+
+def _is_dotted_leader_word(text: str) -> bool:
+    stripped = (text or "").strip()
+    core = stripped.rstrip(":")
+    return len(core) >= 3 and set(core) <= {".", "_"}
+
+
+def _both_date_or_number(left: str, right: str) -> bool:
+    """`10 - 20` and `2020 - 2021` are ranges, not label/value pairs."""
+    return bool(_DATE_OR_NUMBER.match(left.strip())) and bool(_DATE_OR_NUMBER.match(right.strip()))
+
+
+def _split_by_dash(words: list, line: Line) -> list[Segment]:
+    """`Label - valor` with spaces around the dash (D6/dash).
+
+    Negative case: both sides date/number/range → not a pair.
+    """
+    texts = [w.text.strip() for w in words]
+    for index in range(1, len(words) - 1):
+        if texts[index] not in {"-", "\u2013", "\u2014"}:
+            continue
+        label_words = words[:index]
+        value_words = words[index + 1:]
+        label_text = " ".join(texts[:index]).strip()
+        value_text = " ".join(texts[index + 1:]).strip()
+        if not label_text or not value_text:
+            continue
+        if not is_label_like(label_text):
+            continue
+        # Long all-caps headings commonly use a dash before a short section
+        # name (for example, "RECIBO E TERMO DE RESPONSABILIDADE - EPI'S").
+        # They are titles, not field labels.
+        if len(label_text.split()) >= 5 and label_text.isupper():
+            continue
+        if _both_date_or_number(label_text, value_text):
+            continue
+        reasons = ["same_line", "dash_separator"]
+        if _font_break(label_words[-1], value_words[0]):
+            reasons.append("font_style_transition")
+        if label_text.strip().casefold() in KNOWN_LABELS:
+            reasons.append("known_label")
+        confidence = min(0.95, 0.68 + 0.06 * len(reasons))
+        if "known_label" in reasons:
+            confidence = min(0.95, confidence + 0.08)
+        return [
+            Segment(
+                label=label_text,
+                value=value_text,
+                label_words=label_words,
+                value_words=value_words,
+                separator="dash",
+                reason_codes=reasons,
+                confidence=confidence,
+            )
+        ]
+    return []
+
+
+def _split_by_dotted_leader(words: list, line: Line) -> list[Segment]:
+    """`Nome.........: José` / `Nome ........ José` (D6/dotted_leader)."""
+    text = " ".join(w.text.strip() for w in words)
+    match = _DOTTED_LEADER.match(text)
+    if not match:
+        return []
+    label_text = match.group(1).strip()
+    value_text = match.group(2).strip()
+    if not is_label_like(label_text) or not value_text:
+        return []
+    label_words: list = []
+    value_words: list = []
+    seen_dots = False
+    for word in words:
+        stripped = word.text.strip()
+        if not seen_dots and set(stripped) <= {".", "_", ":"} and stripped:
+            seen_dots = True
+            continue
+        if seen_dots:
+            value_words.append(word)
+        else:
+            label_words.append(word)
+    if not label_words or not value_words:
+        return []
+    reasons = ["same_line", "dotted_leader"]
+    if label_text.casefold() in KNOWN_LABELS:
+        reasons.append("known_label")
+    confidence = min(0.95, 0.68 + 0.06 * len(reasons))
+    if "known_label" in reasons:
+        confidence = min(0.95, confidence + 0.08)
+    return [
+        Segment(
+            label=label_text,
+            value=value_text,
+            label_words=label_words,
+            value_words=value_words,
+            separator="dotted",
+            reason_codes=reasons,
+            confidence=confidence,
+        )
+    ]
+
+
+def _split_by_checkbox(words: list, line: Line) -> list[Segment]:
+    """`( X ) Sim  (   ) Não` / `[x] Opção` (D6/checkbox).
+
+    The pair's value is the checked option text(s) joined with "; ".
+    """
+    text = " ".join(w.text.strip() for w in words)
+    if "(" not in text and "[" not in text:
+        return []
+    matches = list(_CHECKBOX.finditer(text))
+    if len(matches) < 2:
+        return []
+    checked: list[str] = []
+    # The option text FOLLOWS its mark: "( X ) Aprovado ( ) Pendente" marks
+    # "Aprovado". The text before the first mark is the line's label.
+    for index, match in enumerate(matches):
+        marked = bool(match.group(2) or match.group(5))
+        if not marked:
+            continue
+        span_start = match.end()
+        span_end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+        option_text = text[span_start:span_end].strip(" ,;-–—:")
+        if option_text:
+            checked.append(option_text)
+    if not checked:
+        return []
+    leading = text[:matches[0].start()].strip(" ,;-–—:")
+    label = leading if leading and is_label_like(leading) else "Seleção"
+    first_mark_start = matches[0].start()
+    label_words = [w for w in words if w.bbox.x1 <= first_mark_start] or words[:1]
+    reasons = ["same_line", "checkbox"]
+    if label.casefold() in KNOWN_LABELS:
+        reasons.append("known_label")
+    return [
+        Segment(
+            label=label,
+            value="; ".join(checked),
+            label_words=label_words,
+            value_words=words,
+            separator="checkbox",
+            reason_codes=reasons,
+            confidence=min(0.95, 0.66 + 0.06 * len(reasons)),
+        )
+    ]

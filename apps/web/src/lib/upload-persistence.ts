@@ -6,7 +6,7 @@
  * metadata to survive a reload and to resume an existing upload is kept.
  */
 
-import type { ConversionOptionsV2 } from '@pdf2x/contracts';
+import type { ConversionOptionsV2, ConversionOptionsV3 } from '@pdf2x/contracts';
 
 export type PersistedUploadState =
   | 'queued'
@@ -21,7 +21,7 @@ export interface PersistedUploadItem {
   filename: string;
   size: number;
   kind: 'pdf' | 'image' | 'spreadsheet';
-  options: ConversionOptionsV2;
+  options: ConversionOptionsV2 | ConversionOptionsV3;
   state: PersistedUploadState;
   uploadId?: string;
   conversionId?: string;

@@ -42,6 +42,7 @@ ocr = [
 layout-dev = [
   "transformers>=5.0",
   "torch>=2.5",
+  "torchvision>=0.20",
   "onnx>=1.16",
 ]
 queue = ["celery>=5.4", "redis>=5.0"]

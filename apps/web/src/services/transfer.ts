@@ -7,8 +7,8 @@
  * the queue itself may hold any number of files.
  */
 
-import type { BatchSummary, ConversionOptionsV2 } from '@pdf2x/contracts';
-import { cancelItem, createBatch, registerItem } from '@/services/batches';
+import type { BatchOptions, BatchSummary, ConversionOptionsV2, ConversionOptionsV3 } from '@pdf2x/contracts';
+import { cancelItem, createBatch, registerItem, sealBatch } from '@/services/batches';
 import { completeUpload, putPart } from '@/services/uploads';
 import { sha256Hex } from '@/lib/sha256';
 import { explainError } from '@/lib/errors';
@@ -24,7 +24,7 @@ export interface TransferItem {
   file?: File;
   filename: string;
   size: number;
-  options: ConversionOptionsV2;
+  options: ConversionOptionsV2 | ConversionOptionsV3;
 }
 
 export interface TransferItemPatch {
@@ -42,6 +42,7 @@ export interface StartBatchFailure {
 
 export interface StartBatchInput {
   items: readonly TransferItem[];
+  batch?: { name?: string; options?: BatchOptions; auto_seal?: boolean };
   /** Generated once per logical attempt; reuse it when retrying that attempt. */
   clientBatchKey?: string;
   onItemPatch?: (clientItemId: string, patch: TransferItemPatch) => void;
@@ -51,6 +52,7 @@ export interface StartBatchResult {
   batch: BatchSummary;
   batchId: string;
   failures: StartBatchFailure[];
+  sealError?: string;
 }
 
 /**
@@ -188,8 +190,9 @@ function alreadyAccepted(status: string, conversionId: string | null): boolean {
 
 export async function startBatch(input: StartBatchInput): Promise<StartBatchResult> {
   const key = input.clientBatchKey ?? newClientKey();
-  const batch = await createBatch({ client_batch_key: key });
+  const batch = await createBatch({ client_batch_key: key, ...input.batch });
   const failures: StartBatchFailure[] = [];
+  let registeredCount = 0;
   const onItemPatch = input.onItemPatch ?? (() => undefined);
 
   // Registered before any worker starts, so an item still waiting for a slot
@@ -229,7 +232,7 @@ export async function startBatch(input: StartBatchInput): Promise<StartBatchResu
             client_item_id: item.clientItemId,
             filename: item.filename,
             size_bytes: item.size,
-            options: item.options,
+            options: { ...item.options },
           },
           { signal },
         );
@@ -243,6 +246,7 @@ export async function startBatch(input: StartBatchInput): Promise<StartBatchResu
           batchId: batch.batch_id,
           itemId: registration.item.item_id,
         });
+        registeredCount += 1;
 
         // A replayed registration for an item already queued/processing needs no
         // bytes: the server has the document.
@@ -315,5 +319,11 @@ export async function startBatch(input: StartBatchInput): Promise<StartBatchResu
     }
   }
 
-  return { batch, batchId: batch.batch_id, failures };
+  let sealError: string | undefined;
+  if (input.batch && input.batch.auto_seal !== false && registeredCount > 0 && failures.length === 0) {
+    try { await sealBatch(batch.batch_id); }
+    catch (error) { sealError = explainError(error); }
+  }
+
+  return { batch, batchId: batch.batch_id, failures, sealError };
 }

@@ -6,6 +6,7 @@ import {
   HttpCode,
   HttpStatus,
   Param,
+  Patch,
   Post,
   Query,
   Res,
@@ -26,9 +27,11 @@ import { SequencedDelivery } from '../realtime/sequenced-delivery';
 import { BatchEventsService } from './batch-events.service';
 import {
   CreateBatchDto,
+  ListBatchesQueryDto,
   ListBatchItemsQueryDto,
   RegisterBatchItemDto,
   RetryBatchItemDto,
+  UpdateBatchDto,
 } from './dto/batch.dto';
 import { BatchesService } from './batches.service';
 
@@ -50,7 +53,26 @@ export class BatchesController {
     @CurrentUser() user: AuthenticatedUser | undefined,
   ): Promise<BatchSummary> {
     if (!user) throw ApiError.unauthenticated();
-    return this.batches.create(user, body.client_batch_key);
+    return this.batches.create(user, body.client_batch_key, body);
+  }
+
+  @Get()
+  list(
+    @Query() query: ListBatchesQueryDto,
+    @CurrentUser() user: AuthenticatedUser | undefined,
+  ) {
+    if (!user) throw ApiError.unauthenticated();
+    return this.batches.list(user, query);
+  }
+
+  @Patch(':id')
+  update(
+    @Param('id') id: string,
+    @Body() body: UpdateBatchDto,
+    @CurrentUser() user: AuthenticatedUser | undefined,
+  ) {
+    if (!user) throw ApiError.unauthenticated();
+    return this.batches.update(user, id, body);
   }
 
   @Get(':id')

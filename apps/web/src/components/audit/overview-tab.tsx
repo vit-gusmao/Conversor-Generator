@@ -46,8 +46,8 @@ export function OverviewTab({ summary }: { summary: AuditSummary }) {
           <div
             className={
               summary.hash_chain_valid
-                ? 'flex items-center gap-2 rounded-xl border border-success/30 bg-success-soft/40 px-3 py-2 text-sm text-[#c8f7e7]'
-                : 'flex items-center gap-2 rounded-xl border border-danger/30 bg-danger-soft/40 px-3 py-2 text-sm text-[#ffd0d0]'
+                ? 'flex items-center gap-2 rounded-xl border border-success/30 bg-success-soft/40 px-3 py-2 text-sm text-success'
+                : 'flex items-center gap-2 rounded-xl border border-danger/30 bg-danger-soft/40 px-3 py-2 text-sm text-danger'
             }
             role="status"
           >
@@ -108,10 +108,10 @@ export function OverviewTab({ summary }: { summary: AuditSummary }) {
                     </TableCell>
                     <TableCell className="text-right tabular-nums">{formatNumber(engine.regions)}</TableCell>
                     <TableCell className="text-right tabular-nums">{formatNumber(engine.pages)}</TableCell>
-                    <TableCell className="text-right tabular-nums text-[#8ef0cd]">
+                    <TableCell className="text-right tabular-nums text-success">
                       {formatNumber(engine.accepted)}
                     </TableCell>
-                    <TableCell className="text-right tabular-nums text-[#ffb4b4]">
+                    <TableCell className="text-right tabular-nums text-danger">
                       {formatNumber(engine.rejected)}
                     </TableCell>
                     <TableCell className="text-right tabular-nums">{formatDuration(engine.duration_ms)}</TableCell>

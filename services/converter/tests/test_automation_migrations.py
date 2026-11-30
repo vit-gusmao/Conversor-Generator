@@ -83,8 +83,8 @@ def test_upgrade_preserves_existing_conversion_rows(tmp_path: Path):
     db = tmp_path / "existing.db"
     _alembic(_sqlite_url(db), "upgrade", "e08fecd3c89f")
 
-    # Seed a conversion from the previous head, using the current model
-    # metadata (all prior revisions must be expressible with these models).
+    # Seed a conversion using the pre-P5 schema. The current ORM model includes
+    # the `origin` column that the next migration adds, so use SQL here.
     from models.db import PublicConversionRow, PublicDocumentRow, Run
 
     engine = create_engine(_sqlite_url(db))
@@ -100,15 +100,18 @@ def test_upgrade_preserves_existing_conversion_rows(tmp_path: Path):
             page_count=3,
             owner_id="owner1",
         )
-        conv = PublicConversionRow(
-            id="conv_seed1",
-            document_id="doc_seed1",
-            owner_id="owner1",
-            status="completed",
-            quality="validated",
-        )
+        session.execute(text("""
+            INSERT INTO public_conversions
+                (id, document_id, owner_id, status, quality, progress, stage,
+                 active_run_id, error_code, error_message, stats_json, validation_json,
+                 created_at, updated_at, deleted_at)
+            VALUES
+                ('conv_seed1', 'doc_seed1', 'owner1', 'completed', 'validated', 0.0,
+                 'completed', NULL, NULL, NULL, NULL, NULL, CURRENT_TIMESTAMP,
+                 CURRENT_TIMESTAMP, NULL)
+        """))
         run = Run(id="run_seed1", conversion_id="conv_seed1", status="completed")
-        session.add_all([doc, conv, run])
+        session.add_all([doc, run])
         session.commit()
 
     _alembic(_sqlite_url(db), "upgrade", "head")

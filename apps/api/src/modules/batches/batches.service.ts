@@ -1,7 +1,8 @@
-import { forwardRef, Inject, Injectable, Logger } from '@nestjs/common';
+import { forwardRef, Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import {
   BATCH_LIST_DEFAULT_LIMIT,
   BATCH_LIST_MAX_LIMIT,
+  BatchOptionsSchema,
   TERMINAL_ITEM_STATUSES,
   canonicalOptionsJson,
   normalizeConversionOptions,
@@ -11,6 +12,7 @@ import {
   type BatchProgress,
   type BatchStatus,
   type BatchSummary,
+  type BatchOptions,
   type ConversionOptionsV2,
   type ConversionOptionsV3,
   type CursorPage,
@@ -25,6 +27,7 @@ import { AppConfigService } from '../../config/app-config.service';
 import { PrismaService } from '../../database/prisma.service';
 import { parseJson } from '../../database/json.util';
 import { ConversionsService } from '../conversions/conversions.service';
+import { ConverterClient } from '../conversions/converter.client';
 
 import { BatchEventsService } from './batch-events.service';
 import type { RegisterBatchItemDto } from './dto/batch.dto';
@@ -66,6 +69,9 @@ interface BatchRow {
   id: string;
   ownerId: string;
   clientBatchKey: string;
+  name?: string | null;
+  optionsJson?: string | null;
+  autoSeal?: boolean;
   status: string;
   version: number;
   createdAt: Date;
@@ -197,11 +203,16 @@ export class BatchesService {
     private readonly config: AppConfigService,
     private readonly events: BatchEventsService,
     @Inject(forwardRef(() => ConversionsService)) private readonly conversions: ConversionsService,
+    @Optional() private readonly converter?: ConverterClient,
   ) {}
 
   /* ---------------------------------- create -------------------------- */
 
-  async create(user: AuthenticatedUser, clientBatchKey: string): Promise<BatchSummary> {
+  async create(
+    user: AuthenticatedUser,
+    clientBatchKey: string,
+    input: { name?: string; options?: unknown; auto_seal?: boolean } = {},
+  ): Promise<BatchSummary> {
     if (!this.config.batchUploadEnabled) {
       throw ApiError.badRequest(ERROR_CODES.INVALID_OPTION, { reason: 'batch_disabled' });
     }
@@ -212,6 +223,17 @@ export class BatchesService {
       });
     }
 
+    const name = input.name?.trim() || null;
+    if (name && name.length > 160) {
+      throw ApiError.badRequest(ERROR_CODES.INVALID_OPTION, { reason: 'batch_name_too_long' });
+    }
+    const parsedOptions = input.options === undefined ? undefined : BatchOptionsSchema.safeParse(input.options);
+    if (parsedOptions && !parsedOptions.success) {
+      throw ApiError.badRequest(ERROR_CODES.INVALID_OPTION, { reason: 'invalid_batch_options' });
+    }
+    const options = parsedOptions?.success ? parsedOptions.data : undefined;
+    const autoSeal = input.auto_seal ?? true;
+
     const existing = (await this.prisma.batch.findUnique({
       where: { ownerId_clientBatchKey: { ownerId: user.id, clientBatchKey: key } },
     })) as BatchRow | null;
@@ -219,7 +241,15 @@ export class BatchesService {
 
     try {
       const created = (await this.prisma.batch.create({
-        data: { ownerId: user.id, clientBatchKey: key, status: 'accepting', version: 1 },
+        data: {
+          ownerId: user.id,
+          clientBatchKey: key,
+          name,
+          optionsJson: options ? JSON.stringify(options) : null,
+          autoSeal,
+          status: 'accepting',
+          version: 1,
+        },
       })) as BatchRow;
       await this.events.record(created.id, {
         type: 'batch',
@@ -235,6 +265,63 @@ export class BatchesService {
       if (winner) return this.summary(winner);
       throw error;
     }
+  }
+
+  async update(
+    user: AuthenticatedUser,
+    batchId: string,
+    input: { name?: string; options?: unknown; auto_seal?: boolean },
+  ): Promise<BatchSummary> {
+    const row = await this.load(user, batchId);
+    if (row.sealedAt || row.status !== 'accepting') {
+      throw ApiError.conflict(ERROR_CODES.BATCH_NOT_OPEN, { batch_id: batchId });
+    }
+    const data: Prisma.BatchUpdateInput = { version: { increment: 1 } };
+    if (input.name !== undefined) {
+      const name = input.name.trim();
+      if (name.length > 160) throw ApiError.badRequest(ERROR_CODES.INVALID_OPTION, { reason: 'batch_name_too_long' });
+      data.name = name || null;
+    }
+    if (input.options !== undefined) {
+      const parsed = BatchOptionsSchema.safeParse(input.options);
+      if (!parsed.success) throw ApiError.badRequest(ERROR_CODES.INVALID_OPTION, { reason: 'invalid_batch_options' });
+      data.optionsJson = JSON.stringify(parsed.data);
+    }
+    if (input.auto_seal !== undefined) data.autoSeal = input.auto_seal;
+    const updated = (await this.prisma.batch.update({ where: { id: batchId }, data })) as BatchRow;
+    await this.events.record(batchId, {
+      type: 'batch', status: updated.status as BatchStatus, message: 'Opções do lote atualizadas.',
+    });
+    return this.summary(updated);
+  }
+
+  async list(user: AuthenticatedUser, query: { cursor?: string; limit?: number } = {}) {
+    const limit = Math.min(Math.max(query.limit ?? BATCH_LIST_DEFAULT_LIMIT, 1), BATCH_LIST_MAX_LIMIT);
+    let position: { createdAt: Date; id: string } | null = null;
+    const decoded = decodeCursor(query.cursor);
+    if (decoded && typeof decoded['created_at'] === 'string' && typeof decoded['id'] === 'string') {
+      const createdAt = new Date(decoded['created_at']);
+      if (!Number.isNaN(createdAt.getTime())) position = { createdAt, id: decoded['id'] };
+    }
+    const where: Prisma.BatchWhereInput = { ownerId: user.id };
+    if (position) {
+      where.OR = [
+        { createdAt: { lt: position.createdAt } },
+        { createdAt: position.createdAt, id: { lt: position.id } },
+      ];
+    }
+    const rows = (await this.prisma.batch.findMany({
+      where,
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: limit + 1,
+    })) as BatchRow[];
+    const page = rows.slice(0, limit);
+    return {
+      items: await Promise.all(page.map((row) => this.summary(row))),
+      next_cursor: rows.length > limit && page.length
+        ? encodeCursor({ created_at: page[page.length - 1]!.createdAt.toISOString(), id: page[page.length - 1]!.id })
+        : null,
+    };
   }
 
   /* ----------------------------------- read --------------------------- */
@@ -274,7 +361,44 @@ export class BatchesService {
       message: 'Estado do lote atualizado.',
       payload: { counts },
     });
+    if (status === 'completed' || status === 'completed_with_errors') {
+      await this.maybeCreateConsolidatedBundle(updated);
+    }
     return updated;
+  }
+
+  private async maybeCreateConsolidatedBundle(row: BatchRow): Promise<string | undefined> {
+    if (!this.converter || !row.optionsJson) return undefined;
+    let parsed: unknown;
+    try { parsed = JSON.parse(row.optionsJson); } catch { return undefined; }
+    const options = (parsed as { consolidate?: { enabled?: boolean; format?: 'xlsx' | 'csv'; one_row_per_document?: boolean } } | null)?.consolidate;
+    if (!options?.enabled) return undefined;
+    try {
+      const batch = await this.prisma.batch.findUnique({
+        where: { id: row.id },
+        include: { items: { where: { conversionId: { not: null } }, include: { conversion: { include: { document: true, runs: { orderBy: { attempt: 'desc' }, take: 1 } } } } } },
+      }) as { items: Array<{ conversion?: { id: string; activeRunId?: string | null; document: { filename: string }; runs: Array<{ id: string }> } | null }> } | null;
+      if (!batch) return undefined;
+      const items = batch.items.flatMap((item) => {
+        const conversion = item.conversion;
+        const runId = conversion?.activeRunId ?? conversion?.runs[0]?.id;
+        return conversion && runId ? [{ conversion_id: conversion.id, run_id: runId, display_name: conversion.document.filename }] : [];
+      });
+      if (!items.length) return undefined;
+      const created = await this.converter.createBundle({
+        owner_id: row.ownerId,
+        batch_id: row.id,
+        kind: 'consolidated',
+        formats: [],
+        consolidated_format: options.format ?? 'xlsx',
+        options: { one_row_per_document: options.one_row_per_document ?? false, include_meta_columns: true },
+        items,
+      }, `batch-consolidated:${row.id}`);
+      return created.bundle_id;
+    } catch (error) {
+      this.logger.warn(`Falha ao solicitar consolidado do lote ${row.id}: ${String(error)}`);
+      return undefined;
+    }
   }
 
   private async counts(batchId: string): Promise<BatchCounts> {
@@ -377,6 +501,9 @@ export class BatchesService {
       batch_id: row.id,
       status: row.status as BatchStatus,
       client_batch_key: row.clientBatchKey,
+      name: row.name ?? null,
+      options: parseJson<BatchOptions>(row.optionsJson ?? null) ?? undefined,
+      auto_seal: row.autoSeal ?? true,
       counts,
       progress,
       created_at: row.createdAt.toISOString(),
@@ -730,11 +857,16 @@ export class BatchesService {
       payload: { counts },
     });
 
+    const consolidatedBundleId = (updated.status === 'completed' || updated.status === 'completed_with_errors')
+      ? await this.maybeCreateConsolidatedBundle(updated)
+      : undefined;
+
     return {
       batch_id: updated.id,
       status: updated.status as BatchStatus,
       sealed_at: updated.sealedAt?.toISOString() ?? new Date().toISOString(),
       message: 'Lote selado.',
+      ...(consolidatedBundleId ? { consolidated_bundle_id: consolidatedBundleId } : {}),
     };
   }
 

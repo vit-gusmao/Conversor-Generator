@@ -38,6 +38,13 @@
       }
     },
     {
+      "id": "source_directory_root_itself",
+      "kind": "source_create",
+      "input": { "root_id": "root_1", "relative_path": "", "kind": "directory", "name": "Raiz inteira", "recursive": true },
+      "expected": { "root_id": "root_1", "relative_path": "", "kind": "directory", "recursive": true, "include_patterns": null, "exclude_patterns": null, "name": "Raiz inteira" },
+      "comment": "An empty relative path for a directory selects the authorized root itself."
+    },
+    {
       "id": "foreign_owner_ignored",
       "kind": "source_create",
       "input": {

@@ -299,12 +299,17 @@ class ConversionRepository:
                 # unit reports last: a late "completed" must not flip it back.
                 status = "cancelled"
                 quality = "failed"
-                error_code = error_code or "CANCELLED"
-                error_message = error_message or "Conversão cancelada."
+                error_code = "CANCELLED"
+                error_message = "Conversão cancelada."
             run.status = status
             run.quality = quality
-            run.stage = "done" if status in {"completed", "completed_with_warnings"} else run.stage
-            run.progress = 1.0 if status in {"completed", "completed_with_warnings"} else run.progress
+            if status in {"completed", "completed_with_warnings"}:
+                run.stage = "done"
+                run.progress = 1.0
+            elif status == "cancelled":
+                run.stage = "done"
+                run.progress = 1.0
+                run.progress_indeterminate = False
             run.stats_json = stats
             run.validation_json = validation
             run.error_code = error_code
@@ -327,13 +332,13 @@ class ConversionRepository:
             self._emit_public_event(
                 session,
                 conversion_id=run.conversion_id,
-                type_="completed" if status != "failed" else "failed",
+                type_="status" if status == "cancelled" else "completed" if status != "failed" else "failed",
                 status=status,
-                stage="done" if status != "failed" else "failed",
+                stage="done" if status in {"completed", "completed_with_warnings", "cancelled"} else "failed" if status == "failed" else run.stage,
                 progress=run.progress,
                 indeterminate=False,
                 message=error_message or "Conversão finalizada",
-                payload={"quality": quality, "stats": stats},
+                payload={"quality": quality, "stats": stats, **({"code": "CANCELLED"} if status == "cancelled" else {})},
             )
             session.commit()
 
@@ -347,6 +352,9 @@ class ConversionRepository:
             run.cancel_requested_at = run.cancel_requested_at or utcnow()
             run.status = "cancelled"
             run.quality = "failed"
+            run.stage = "done"
+            run.progress = 1.0
+            run.progress_indeterminate = False
             run.error_code = "CANCELLED"
             run.error_message = "Conversão cancelada."
             run.finished_at = utcnow()
@@ -359,6 +367,8 @@ class ConversionRepository:
             if conversion is not None:
                 conversion.status = "cancelled"
                 conversion.quality = "failed"
+                conversion.stage = "done"
+                conversion.progress = 1.0
                 conversion.finished_at = utcnow()
                 self._emit_public_event(
                     session,
@@ -817,6 +827,7 @@ class ConversionRepository:
                     "format": row.format,
                     "filename": row.filename,
                     "mime_type": row.mime_type,
+                    "storage_key": row.storage_key,
                     "sha256": row.sha256,
                     "size_bytes": row.size_bytes,
                     "warnings": row.warnings_json or [],
@@ -1048,6 +1059,68 @@ class ConversionRepository:
                 }
                 for row in self._fields_query(session, run_id)
             ]
+
+    def iter_fields_for_run(self, run_id: str, *, batch_size: int = 500):
+        """Yield persisted fields in bounded batches in record order."""
+        with self._session() as session:
+            query = (
+                select(ExtractedFieldRow)
+                .where(ExtractedFieldRow.run_id == run_id)
+                .order_by(
+                    ExtractedFieldRow.record_order,
+                    ExtractedFieldRow.page_number,
+                    ExtractedFieldRow.line_index,
+                    ExtractedFieldRow.id,
+                )
+                .execution_options(yield_per=max(1, batch_size))
+            )
+            result = session.execute(query).scalars()
+            for row in result:
+                yield {
+                    "record_id": row.record_id,
+                    "page_number": row.page_number,
+                    "label": row.label,
+                    "value": row.value,
+                    "value_type": row.value_type,
+                    "confidence": row.confidence,
+                    "separator": row.separator,
+                    "bbox": [row.x0, row.y0, row.x1, row.y1],
+                    "label_bbox": list(row.label_bbox_json or []),
+                    "value_bbox": list(row.value_bbox_json or []),
+                    "normalized_key": row.normalized_key,
+                    "normalized_value": row.normalized_value,
+                    "number_format": row.number_format,
+                    "reason_codes": list(row.reason_codes_json or []),
+                    "multiline": bool(row.multiline),
+                    "line_index": row.line_index,
+                    "record_order": row.record_order,
+                    "section": row.section,
+                }
+
+    def run_export_artifacts(self, run_id: str, formats: list[str]) -> list[dict[str, Any]]:
+        """Approved exports (+ the workbook/original for zip bundles)."""
+        wanted = {str(fmt).lower() for fmt in formats}
+        result: list[dict[str, Any]] = []
+        exports = self.exports(run_id)
+        for item in exports:
+            if item["publication_status"] == "approved" and item["format"] in wanted:
+                result.append(
+                    {
+                        "format": item["format"],
+                        "filename": item["filename"],
+                        "storage_key": item["storage_key"],
+                        "sha256": item.get("sha256"),
+                    }
+                )
+        return result
+
+    def run_artifact_bytes(self, run_id: str) -> int:
+        """Sum of artifact sizes for the bundle limit estimate."""
+        with self._session() as session:
+            rows = session.execute(
+                select(ArtifactRow).where(ArtifactRow.run_id == run_id)
+            ).scalars().all()
+            return sum(int(row.size_bytes or 0) for row in rows)
 
     def document_name_for_run(self, run_id: str) -> str | None:
         """Filename of the document behind a run (spreadsheets, P2-T4)."""

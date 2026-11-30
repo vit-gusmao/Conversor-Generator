@@ -23,6 +23,11 @@ def test_defaults_point_to_minicpm():
     assert settings.layout_base_dpi == 144
 
 
+def test_hybrid_strict_cannot_be_disabled_in_runtime_config():
+    with pytest.raises(ValidationError, match="HYBRID_STRICT cannot be disabled"):
+        Settings(_env_file=None, hybrid_strict=False)
+
+
 def test_layout_model_dir_defaults_to_data_dir():
     resolved = settings.layout_model_dir_resolved
     assert str(resolved).endswith("pp-doclayoutv3") or resolved.name == "pp-doclayoutv3"
