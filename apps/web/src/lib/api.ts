@@ -30,12 +30,85 @@ export interface ApiRequestOptions extends Omit<RequestInit, 'body'> {
 }
 
 type TokenGetter = () => string | null | undefined;
+type AuthSessionRecovery = () => Promise<string | null>;
 
 let tokenGetter: TokenGetter = () => null;
+let authSessionRecovery: AuthSessionRecovery | null = null;
+let authRecoveryInFlight: Promise<string | null> | null = null;
 
 /** Registered by the auth store so every request carries the bearer token. */
 export function setAuthTokenGetter(getter: TokenGetter): void {
   tokenGetter = getter;
+}
+
+/** Registers the account-free session renewal used after an authenticated 401. */
+export function setAuthSessionRecovery(recovery: AuthSessionRecovery | null): void {
+  authSessionRecovery = recovery;
+}
+
+function isUnauthenticated(response: Response): Promise<boolean> {
+  if (response.status !== 401) return Promise.resolve(false);
+  return response
+    .clone()
+    .json()
+    .then((body: unknown) =>
+      typeof body === 'object' && body !== null && 'error' in body &&
+      typeof body.error === 'object' && body.error !== null && 'code' in body.error &&
+      body.error.code === 'UNAUTHENTICATED',
+    )
+    .catch(() => false);
+}
+
+function waitForRecovery(
+  recovery: Promise<string | null>,
+  signal?: AbortSignal | null,
+): Promise<string | null> {
+  if (!signal) return recovery;
+  if (signal.aborted) return Promise.reject(new DOMException('The operation was aborted.', 'AbortError'));
+
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      cleanup();
+      reject(new DOMException('The operation was aborted.', 'AbortError'));
+    };
+    const cleanup = () => signal.removeEventListener('abort', onAbort);
+    signal.addEventListener('abort', onAbort, { once: true });
+    recovery.then(
+      (token) => { cleanup(); resolve(token); },
+      (cause: unknown) => { cleanup(); reject(cause); },
+    );
+  });
+}
+
+/** Retries only a rejected unauthenticated request, with one shared renewal. */
+export async function fetchWithAuthRecovery(url: string, init: RequestInit): Promise<Response> {
+  const response = await fetch(url, init);
+  if (init.signal?.aborted) throw new DOMException('The operation was aborted.', 'AbortError');
+  if (
+    !authSessionRecovery ||
+    url.includes('/auth/anonymous') ||
+    !(await isUnauthenticated(response)) ||
+    (init.body !== null && typeof init.body === 'object' && 'getReader' in init.body)
+  ) {
+    return response;
+  }
+
+  const originalToken = new Headers(init.headers).get('Authorization')?.replace(/^Bearer\s+/i, '') ?? null;
+  let token = resolveToken();
+  if (!token || token === originalToken) {
+    if (!authRecoveryInFlight) {
+      authRecoveryInFlight = authSessionRecovery().finally(() => {
+        authRecoveryInFlight = null;
+      });
+    }
+    token = await waitForRecovery(authRecoveryInFlight, init.signal);
+  }
+  if (init.signal?.aborted) throw new DOMException('The operation was aborted.', 'AbortError');
+  if (!token) return response;
+
+  const headers = new Headers(init.headers);
+  headers.set('Authorization', `Bearer ${token}`);
+  return fetch(url, { ...init, headers });
 }
 
 export function getApiBase(): string {
@@ -219,7 +292,7 @@ async function execute(path: string, options: ApiRequestOptions): Promise<Respon
 
   let response: Response;
   try {
-    response = await fetch(buildUrl(path, query), {
+    response = await fetchWithAuthRecovery(buildUrl(path, query), {
       ...rest,
       headers: merged,
       body: requestBody,

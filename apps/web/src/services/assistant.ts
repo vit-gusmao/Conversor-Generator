@@ -1,4 +1,4 @@
-import { ApiError, apiFetch, authHeaders, buildUrl } from '@/lib/api';
+import { ApiError, apiFetch, authHeaders, buildUrl, fetchWithAuthRecovery } from '@/lib/api';
 import type { AssistantStatus as ContractAssistantStatus, ChatAttachment as ContractChatAttachment, ChatDocument } from '@pdf2x/contracts';
 
 export interface Citation {
@@ -179,7 +179,7 @@ export async function streamChatMessage(
 ): Promise<void> {
   let response: Response;
   try {
-    response = await fetch(
+    response = await fetchWithAuthRecovery(
       buildUrl(`/chat/conversations/${encodeURIComponent(conversationId)}/messages`),
       {
         method: 'POST',

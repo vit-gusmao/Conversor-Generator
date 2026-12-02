@@ -1,7 +1,7 @@
 import type { AuthSession, User } from '@pdf2x/contracts';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import { setAuthTokenGetter, errorMessage } from '@/lib/api';
+import { setAuthSessionRecovery, setAuthTokenGetter, errorMessage } from '@/lib/api';
 import { createAnonymousSession } from '@/services/auth';
 
 export type SessionStatus = 'idle' | 'loading' | 'ready' | 'error';
@@ -92,6 +92,10 @@ export const useAuthStore = create<AuthState>()(
 
 // Every apiFetch call resolved through the store, never through module globals.
 setAuthTokenGetter(() => useAuthStore.getState().token);
+setAuthSessionRecovery(async () => {
+  useAuthStore.setState({ token: null, user: null, status: 'idle', error: null });
+  return useAuthStore.getState().ensureSession();
+});
 
 export function getAccessToken(): string | null {
   return useAuthStore.getState().token;

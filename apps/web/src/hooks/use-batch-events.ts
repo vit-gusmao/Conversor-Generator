@@ -10,7 +10,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { BatchEvent, BatchItemStatus, BatchStatus } from '@pdf2x/contracts';
 import { BATCH_ITEM_STATUSES, BATCH_STATUSES } from '@pdf2x/contracts';
-import { authHeaders } from '@/lib/api';
+import { authHeaders, fetchWithAuthRecovery } from '@/lib/api';
 import { batchEventsUrl } from '@/services/batches';
 import { createSseParser, type ConnectionState, type SseFrame } from '@/hooks/use-conversion-events';
 
@@ -231,7 +231,7 @@ export function useBatchEvents(
         };
         if (lastIdRef.current) headers['Last-Event-ID'] = lastIdRef.current;
 
-        const response = await fetch(
+        const response = await fetchWithAuthRecovery(
           batchEventsUrl(batchId, { lastEventId: lastIdRef.current }),
           {
             method: 'GET',

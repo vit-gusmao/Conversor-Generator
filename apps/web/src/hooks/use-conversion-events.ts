@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ConversionEvent } from '@pdf2x/contracts';
 import { isTerminal } from '@pdf2x/contracts';
-import { authHeaders, resolveToken } from '@/lib/api';
+import { authHeaders, fetchWithAuthRecovery, resolveToken } from '@/lib/api';
 import { conversionEventsUrl } from '@/services/conversions';
 
 /* ------------------------------------------------------------------------- */
@@ -337,7 +337,7 @@ export function useConversionEvents(
         };
         if (lastIdRef.current) headers['Last-Event-ID'] = lastIdRef.current;
 
-        const response = await fetch(
+        const response = await fetchWithAuthRecovery(
           withRunId(conversionEventsUrl(conversionId, { lastEventId: lastIdRef.current }), expectedRunId),
           {
             method: 'GET',

@@ -12,7 +12,7 @@ import type {
   UploadSessionDetail,
   UploadState,
 } from '@pdf2x/contracts';
-import { ApiError, apiFetch, authHeaders, buildUrl } from '@/lib/api';
+import { ApiError, apiFetch, authHeaders, buildUrl, fetchWithAuthRecovery } from '@/lib/api';
 
 export interface AbortUploadResponse {
   upload_id: string;
@@ -75,7 +75,7 @@ export async function putPart(
 
   let response: Response;
   try {
-    response = await fetch(
+    response = await fetchWithAuthRecovery(
       buildUrl(`/uploads/${encodeURIComponent(uploadId)}/parts/${partNumber}`),
       {
         method: 'PUT',

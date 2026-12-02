@@ -89,6 +89,13 @@ confirmed are not sent again.
 The API also sets its own HttpOnly cookie, `pdf2x_device_id`, for headerless
 requests. The web app cannot read it.
 
+If a persisted bearer token is expired or the API's signing key changed, the
+first request returns `401 UNAUTHENTICATED`. The web client renews the anonymous
+session once and retries only that rejected request; concurrent failures share
+the same renewal. `403` and network errors do not trigger renewal. Keep the
+engine's `JWT_SECRET` stable across restarts so existing browser sessions remain
+valid; a deliberate key rotation requires browsers to renew their sessions.
+
 Clearing site data gives the browser a new device identity, so its history is
 not visible from the old one. Conversions stay on the local server.
 
